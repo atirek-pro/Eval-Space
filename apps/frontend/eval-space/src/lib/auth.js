@@ -43,17 +43,19 @@ export function hasSession() {
   return localStorage.getItem(SIGNED_IN_KEY) === "1";
 }
 
-async function request(path, { method = "GET", body, token } = {}) {
+// body: sent as JSON. form: a FormData (file uploads), sent as multipart with the browser's own Content-Type.
+// base: where path lives; the API by default, "" for this app's own routes (e.g. /api/datasets).
+async function request(path, { method = "GET", body, form, token, base = API_URL } = {}) {
   const headers = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined && !form) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
 
   let res;
   try {
-    res = await fetch(`${API_URL}${path}`, {
+    res = await fetch(`${base}${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
       credentials: "include", // send and store the refresh token cookie
     });
   } catch {

@@ -29,3 +29,43 @@ class ModelInfo(BaseModel):
 
 class ModelList(BaseModel):
     models: list[ModelInfo]
+
+
+class ModelAnswer(BaseModel):
+    model: str  # OpenRouter model id, e.g. "anthropic/claude-haiku-5.5"
+    answer: str | None = None
+    error: str | None = None  # set instead of answer when this call failed
+    latency_ms: int | None = None
+
+
+class QuestionResult(BaseModel):
+    question: str
+    answers: list[ModelAnswer]  # one per model, in the run's model order
+
+
+class CompareSummary(BaseModel):
+    questions: int
+    models: int
+    calls: int
+    succeeded: int
+    failed: int
+    duration_ms: int
+
+
+class CompareRequest(BaseModel):
+    # where the dataset is stored, as returned by the frontend's upload: datasets/<user id>/<id>.csv
+    dataset_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+
+class CompareResponse(BaseModel):
+    run_id: str
+    models: list[str]
+    results: list[QuestionResult]  # in the file's question order
+    summary: CompareSummary
+    result_key: str  # where the results CSV is stored: results/<user id>/<run id>.csv
+    result_filename: str  # the name it downloads as
+
+
+class DownloadLink(BaseModel):
+    url: str  # a signed link straight to the file in storage
+    expires_in: int  # seconds
