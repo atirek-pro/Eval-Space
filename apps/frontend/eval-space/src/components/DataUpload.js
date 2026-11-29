@@ -1,78 +1,18 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+
+import Toast from "@/components/Toast";
+import { authRequest } from "@/lib/auth";
+import { checkFile, formatSize } from "@/lib/csv";
 
 // Bring-Your-Own-Data: upload a CSV of questions. Layout: heading, then the drop zone (or, once a file is in,
 // its card and a preview of the first questions).
-// The file is checked in the browser (a "question" column, at least one question); nothing is sent to the
-// API yet.
+// The file is checked in the browser (a "question" column, at least one question; rules in lib/csv.js), then
+// uploaded straight away to this app's own route, /api/datasets, which saves it in Neon Object Storage. A
+// notification says whether that worked; a failed upload can be retried.
 
-const MAX_BYTES = 5 * 1024 * 1024;
-const REQUIRED_COLUMN = "question";
 const PREVIEW_ROWS = 3;
-
-// A small CSV reader: commas, quoted fields with "" escapes and line breaks inside quotes, CRLF, a UTF-8 BOM.
-function parseCsv(text) {
-  const rows = [];
-  let row = [];
-  let field = "";
-  let quoted = false;
-  const src = text.replace(/^﻿/, "");
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (quoted) {
-      if (ch === '"' && src[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else if (ch === '"') {
-        quoted = false;
-      } else {
-        field += ch;
-      }
-    } else if (ch === '"') {
-      quoted = true;
-    } else if (ch === ",") {
-      row.push(field);
-      field = "";
-    } else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && src[i + 1] === "\n") i++;
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-    } else {
-      field += ch;
-    }
-  }
-  if (field !== "" || row.length) {
-    row.push(field);
-    rows.push(row);
-  }
-  return rows;
-}
-
-function formatSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-// Resolves to { questions } or { error } for the chosen file.
-async function checkFile(file) {
-  if (!file.name.toLowerCase().endsWith(".csv")) return { error: "Choose a .csv file." };
-  if (file.size === 0) return { error: "This file is empty." };
-  if (file.size > MAX_BYTES) return { error: `This file is ${formatSize(file.size)}. The limit is 5 MB.` };
-
-  const rows = parseCsv(await file.text());
-  const header = (rows[0] ?? []).map((h) => h.trim().toLowerCase());
-  const col = header.indexOf(REQUIRED_COLUMN);
-  if (col === -1) {
-    return { error: `No "${REQUIRED_COLUMN}" column found. The first row must name the columns, including "${REQUIRED_COLUMN}".` };
-  }
-  const questions = rows.slice(1).map((r) => (r[col] ?? "").trim()).filter(Boolean);
-  if (questions.length === 0) return { error: `The "${REQUIRED_COLUMN}" column has no questions in it.` };
-  return { questions };
-}
 
 const FileIcon = () => (
   <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -81,20 +21,51 @@ const FileIcon = () => (
   </svg>
 );
 
-// onChange(questions | null): called with the file's questions when one is accepted, null when it's removed
+// onChange({ questions, key } | null): called once the file is saved in storage (key is where), and with null
+// while there's no saved file (none chosen, still uploading, upload failed, or removed)
 export default function DataUpload({ onChange }) {
   const id = useId();
   const inputRef = useRef(null);
   const infoRef = useRef(null);
   const [dragging, setDragging] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [file, setFile] = useState(null); // { name, size, questions }
+  // { name, size, questions, blob, upload: "uploading" | "saved" | "failed", key }
+  const [file, setFile] = useState(null);
   const [error, setError] = useState("");
   const [tipOpen, setTipOpen] = useState(false);
+  const [toast, setToast] = useState(null); // { kind, title, message, action, retry }
+  const uploadSeq = useRef(0); // replies from an upload the user has since replaced or removed are ignored
+  const closeToast = useCallback(() => setToast(null), []);
 
-  const setFileAndReport = (next) => {
-    setFile(next);
-    onChange?.(next ? next.questions : null);
+  // sends the checked file to this app's /api/datasets route, which stores it in Neon Object Storage
+  const upload = async (f) => {
+    const seq = ++uploadSeq.current;
+    setFile({ ...f, upload: "uploading", key: null });
+    onChange?.(null);
+    setToast(null);
+    const form = new FormData();
+    form.append("file", f.blob, f.name);
+    try {
+      const saved = await authRequest("/api/datasets", { method: "POST", form, base: "" });
+      if (seq !== uploadSeq.current) return;
+      setFile({ ...f, upload: "saved", key: saved.key });
+      onChange?.({ questions: f.questions, key: saved.key });
+      setToast({ kind: "success", title: "Dataset uploaded", message: `${f.name} is saved to your storage.` });
+    } catch (err) {
+      if (seq !== uploadSeq.current) return;
+      if (err.status === 401) {
+        window.location.replace("/signin");
+        return;
+      }
+      setFile({ ...f, upload: "failed", key: null });
+      setToast({ kind: "warning", title: "Upload failed", message: err.message, action: "Retry", retry: f });
+    }
+  };
+
+  const clearFile = () => {
+    uploadSeq.current++;
+    setFile(null);
+    onChange?.(null);
   };
 
   // a tapped-open tooltip closes on any tap or click outside it (Safari doesn't focus buttons on tap, so blur
@@ -115,13 +86,13 @@ export default function DataUpload({ onChange }) {
     try {
       const result = await checkFile(picked);
       if (result.error) {
-        setFileAndReport(null);
+        clearFile();
         setError(result.error);
       } else {
-        setFileAndReport({ name: picked.name, size: picked.size, questions: result.questions });
+        upload({ name: picked.name, size: picked.size, questions: result.questions, blob: picked });
       }
     } catch {
-      setFileAndReport(null);
+      clearFile();
       setError("Couldn't read this file. Check it's a plain-text CSV and try again.");
     } finally {
       setChecking(false);
@@ -173,10 +144,26 @@ export default function DataUpload({ onChange }) {
                 <span className="upload__file-name">{file.name}</span>
                 <span className="upload__file-meta">
                   {formatSize(file.size)} · {file.questions.length} {file.questions.length === 1 ? "question" : "questions"}
+                  <span className={`upload__state is-${file.upload}`}>
+                    {file.upload === "uploading" && (
+                      <>
+                        <span className="upload__spinner" aria-hidden="true"></span>Uploading…
+                      </>
+                    )}
+                    {file.upload === "saved" && "Saved to storage"}
+                    {file.upload === "failed" && (
+                      <>
+                        Not saved{" "}
+                        <button type="button" className="upload__retry" onClick={() => upload(file)}>
+                          Retry
+                        </button>
+                      </>
+                    )}
+                  </span>
                 </span>
               </span>
               <label className="upload__replace" htmlFor={inputId}>Replace</label>
-              <button className="upload__remove" type="button" onClick={() => setFileAndReport(null)} aria-label={`Remove ${file.name}`} title="Remove">
+              <button className="upload__remove" type="button" onClick={clearFile} aria-label={`Remove ${file.name}`} title="Remove">
                 <svg viewBox="0 0 20 20" aria-hidden="true">
                   <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                 </svg>
@@ -246,6 +233,16 @@ export default function DataUpload({ onChange }) {
           </p>
         )}
       </div>
+      {toast && (
+        <Toast
+          kind={toast.kind}
+          title={toast.title}
+          message={toast.message}
+          action={toast.action}
+          onAction={() => toast.retry && upload(toast.retry)}
+          onClose={closeToast}
+        />
+      )}
     </section>
   );
 }

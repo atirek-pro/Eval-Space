@@ -7,7 +7,7 @@ from auth.routes import router as auth_router
 from auth.routes import sso_router
 from config import get_settings
 from database import create_pool, verify_schema
-from eval_features.llm import close_gemini_client
+from eval_features.llm import close_llm_clients
 from eval_features.routes import router as eval_router
 
 settings = get_settings()
@@ -23,7 +23,7 @@ async def lifespan(app: FastAPI):
         raise
     app.state.pool = pool
     yield
-    await close_gemini_client()
+    await close_llm_clients()
     await pool.close()
 
 
