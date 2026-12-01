@@ -39,6 +39,15 @@ const FEATURES = [
           </svg>
         ),
       },
+      {
+        href: "/dashboard/compare-models/benchmarks",
+        label: "Benchmarks",
+        icon: (
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M6.5 3.5h7v4a3.5 3.5 0 0 1-7 0zM6.5 5H4a2.5 2.5 0 0 0 2.6 2.5M13.5 5H16a2.5 2.5 0 0 1-2.6 2.5M10 11v3M7 16.5h6M8 14h4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        ),
+      },
     ],
   },
 ];
@@ -56,6 +65,17 @@ export default function AppShell({ children }) {
   useEffect(() => {
     if (localStorage.getItem(SIDEBAR_KEY) === "closed") setSideOpen(false); // eslint-disable-line react-hooks/set-state-in-effect -- one read of a saved preference
   }, []);
+
+  // phones: the sub-sections are a row of tabs that can scroll sideways; keep the current one in view
+  useEffect(() => {
+    const nav = document.querySelector(".app__nav");
+    const current = nav?.querySelector('.app__sublink[aria-current="page"]');
+    if (!nav || !current || nav.scrollWidth <= nav.clientWidth) return;
+    const left = current.offsetLeft - nav.offsetLeft;
+    if (left < nav.scrollLeft || left + current.offsetWidth > nav.scrollLeft + nav.clientWidth) {
+      nav.scrollTo({ left: left - 16, behavior: "instant" });
+    }
+  }, [pathname, user]);
 
   const toggleSide = () => {
     setSideOpen((open) => {
