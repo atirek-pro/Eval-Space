@@ -91,9 +91,10 @@ def _storage_http_error(exc: Exception) -> HTTPException:
 @router.post(
     "/compare/top-models",
     response_model=CompareResponse,
-    summary="Run an uploaded dataset on the top models (OpenRouter) and save the results CSV",
+    summary="Run an uploaded dataset on the top models, or on the models given (OpenRouter), and save the results CSV",
     responses={
         400: {"description": "The stored file isn't a usable CSV (no question column, too many questions, …)"},
+        422: {"description": "Bad request body, e.g. a model id that isn't an OpenRouter id, or more than 25 models"},
         401: {"description": "Not signed in"},
         403: {"description": "The dataset isn't one of this user's uploads"},
         404: {"description": "No dataset stored under that key"},
@@ -102,7 +103,8 @@ def _storage_http_error(exc: Exception) -> HTTPException:
 )
 async def compare_on_top_models(body: CompareRequest, user: Annotated[dict, Depends(current_user)]):
     """Reads the user's uploaded CSV from storage (`dataset_key`, as returned by the upload), sends every question
-    to every model in the top-models list in parallel (up to COMPARE_MAX_PARALLEL_CALLS calls at once), writes a
+    to every model in `models` (up to 25 OpenRouter ids, e.g. a Benchmarks domain's top models; duplicates are
+    dropped) or, without it, in the server's top-models list, in parallel (up to COMPARE_MAX_PARALLEL_CALLS calls at once), writes a
     results CSV (question, then one answer column per model) to <RESULTS_FOLDER>/<run id>.csv in the same
     bucket, and returns the answers plus where the results are. A model that fails marks only its own answers with
     an error. Signed-in users only, and only their own datasets."""
@@ -125,7 +127,8 @@ async def compare_on_top_models(body: CompareRequest, user: Annotated[dict, Depe
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
     try:
-        run = await compare_top_models(questions, TOP_MODELS)
+        models = tuple(dict.fromkeys(body.models)) if body.models else TOP_MODELS
+        run = await compare_top_models(questions, models)
     except OpenRouterNotConfigured:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "OpenRouter isn't set up on this server")
 

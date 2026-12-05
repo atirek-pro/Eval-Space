@@ -1,10 +1,13 @@
 from typing import Annotated
 
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 Query = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 # Only Gemini model ids, e.g. "gemini-3.8-flash"; anything else is refused before reaching Google.
 ModelName = Annotated[str, StringConstraints(pattern=r"^gemini-[a-z0-9][a-z0-9.\-]{0,62}$")]
+# An OpenRouter model id, "<maker>/<model>[:variant]", e.g. "anthropic/claude-fable-5.2" or "google/gemma-4-31b-it:free".
+OpenRouterModel = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100, pattern=r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*$")]
+MAX_RUN_MODELS = 25
 
 
 class QueryRequest(BaseModel):
@@ -55,6 +58,8 @@ class CompareSummary(BaseModel):
 class CompareRequest(BaseModel):
     # where the dataset is stored, as returned by the frontend's upload: datasets/<user id>/<id>.csv
     dataset_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    # the models to run on, in order (e.g. a Benchmarks domain's top 25); left out, the server's top-models list
+    models: list[OpenRouterModel] | None = Field(default=None, min_length=1, max_length=MAX_RUN_MODELS)
 
 
 class CompareResponse(BaseModel):

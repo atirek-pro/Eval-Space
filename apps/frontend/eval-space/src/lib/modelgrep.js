@@ -244,17 +244,6 @@ export function cellSource(model, domain, column) {
   return column.hint;
 }
 
-// The benchmarks a domain's scores are built from across these models, most used first, e.g.
-// ["cursorbench", "frontierswe", …]; or the domain's single source.
-export function domainSources(domain, models) {
-  if (domain.source) return [domain.source];
-  const from = domain.columns.find((c) => c.kind === "chips");
-  if (!from) return [];
-  const counts = new Map();
-  for (const m of models) for (const c of valueOf(m, from) ?? []) counts.set(c, (counts.get(c) ?? 0) + 1);
-  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
-}
-
 // "Anthropic: Claude Fable 5.2" -> "Claude Fable 5.2"
 export function displayName(model) {
   return (model?.name || model?.id || "").replace(/^[^:]{1,40}:\s*/, "");
