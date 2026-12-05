@@ -43,11 +43,26 @@ export default function ResultsDialog({ run, onClose, onError }) {
     }
   };
 
+  // close it ourselves, not only through the dialog's close event, which doesn't always arrive
+  const close = () => {
+    ref.current?.close();
+    onClose();
+  };
+
   const { summary } = run;
   const rows = run.results.slice(0, PREVIEW_ROWS);
 
   return (
-    <dialog className="results" ref={ref} onClose={onClose} aria-labelledby="results-title">
+    <dialog
+      className="results"
+      ref={ref}
+      onClose={onClose}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      aria-labelledby="results-title"
+    >
       <header className="results__head">
         <div>
           <h2 className="results__title" id="results-title">Comparison complete</h2>
@@ -57,7 +72,7 @@ export default function ResultsDialog({ run, onClose, onError }) {
             {(summary.duration_ms / 1000).toFixed(1)} s
           </p>
         </div>
-        <button type="button" className="results__close" onClick={() => ref.current?.close()} aria-label="Close results">
+        <button type="button" className="results__close" onClick={close} aria-label="Close results">
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
           </svg>

@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import DomainRunDialog from "@/components/DomainRunDialog";
+import ResultsDialog from "@/components/ResultsDialog";
+import Toast from "@/components/Toast";
 import {
   CAPABILITIES,
   DOMAINS,
@@ -11,16 +13,14 @@ import {
   RUN_TOP_N,
   cellSource,
   displayName,
-  domainSources,
   fetchLeaderboard,
   formatValue,
   valueOf,
 } from "@/lib/modelgrep";
 
 // Benchmarks: a leaderboard per domain, from modelgrep.com (called from the browser; see lib/modelgrep.js).
-// Pick a domain to see what it measures, what its scores are built from, and a table with every field about that
-// domain, then the model's price, speed and details. The table scrolls sideways with the rank and model pinned on
-// the left. Each domain also offers to run its top models on the user's own questions (DomainRunDialog).
+// Pick a domain to see a table with every field about that domain, then the model's price, speed and details. The table scrolls sideways with the rank and model pinned on
+// the left. The button at the top right runs the domain's top models on the user's own questions (DomainRunDialog).
 
 const usd = (n) => (n == null ? "—" : n === 0 ? "Free" : `$${n < 1 ? n.toFixed(2) : n % 1 ? n.toFixed(2) : n}`);
 
@@ -142,6 +142,9 @@ export default function BenchmarkBoard() {
   const [page, setPage] = useState(1);
   const [state, setState] = useState({ status: "loading", rows: [], total: 0, error: "" });
   const [running, setRunning] = useState(false); // the "run top models on your data" dialog is open
+  const [result, setResult] = useState(null); // a finished run, shown in ResultsDialog
+  const [toast, setToast] = useState(null);
+  const closeToast = useCallback(() => setToast(null), []);
   const tableRef = useRef(null);
 
   // search once typing pauses, not on every key; a new search starts at page 1
@@ -205,7 +208,6 @@ export default function BenchmarkBoard() {
   const main = domain.columns[0];
   const scores = state.rows.map((m) => valueOf(m, main)).filter((v) => v != null);
   const range = { min: Math.min(...scores), max: Math.max(...scores) };
-  const sources = domainSources(domain, state.rows);
   const columnCount = 2 + domain.columns.length + INFO_COLUMNS.length;
 
   return (
@@ -215,6 +217,12 @@ export default function BenchmarkBoard() {
           <h1 className="bench__title">Benchmarks</h1>
           <p className="bench__lead">Pick a domain to see its leaderboard and every benchmark behind it.</p>
         </div>
+        <button type="button" className="btn btn--primary bench__run" onClick={() => setRunning(true)}>
+          Run top {RUN_TOP_N} {domain.label} models on your data
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
       </header>
 
       <div className="bench__controls">
@@ -240,30 +248,6 @@ export default function BenchmarkBoard() {
           <input type="search" placeholder="Search models…" value={query} onChange={(e) => onSearch(e.target.value)} />
         </label>
       </div>
-
-      <section className="bench__about" aria-labelledby="bench-domain-title">
-        <div className="bench__about-text">
-          <h2 className="bench__about-title" id="bench-domain-title">{domain.label}</h2>
-          <p className="bench__about-line">
-            {domain.about} Ranked by <strong>{main.label}</strong>.
-          </p>
-          {sources.length > 0 && (
-            <p className="bench__about-from">
-              <span>{domain.source ? "Source" : "Built from"}</span>
-              {sources.slice(0, 6).map((c) => (
-                <span key={c} className="bench__cap bench__cap--source">{c}</span>
-              ))}
-              {sources.length > 6 && <span className="bench__more">+{sources.length - 6}</span>}
-            </p>
-          )}
-        </div>
-        <button type="button" className="btn btn--primary bench__run" onClick={() => setRunning(true)}>
-          Run top {RUN_TOP_N} {domain.label} models on your data
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-      </section>
 
       <div className="bench__table-wrap" aria-busy={state.status === "loading"} ref={tableRef}>
         {state.status === "error" ? (
@@ -392,7 +376,25 @@ export default function BenchmarkBoard() {
         </footer>
       )}
 
-      {running && <DomainRunDialog key={domain.key} domain={domain} onClose={() => setRunning(false)} />}
+      {running && (
+        <DomainRunDialog
+          key={domain.key}
+          domain={domain}
+          onClose={() => setRunning(false)}
+          onResult={(run) => {
+            setRunning(false);
+            setResult(run);
+          }}
+        />
+      )}
+      {result && (
+        <ResultsDialog
+          run={result}
+          onClose={() => setResult(null)}
+          onError={(message) => setToast({ kind: "warning", title: "Download failed", message })}
+        />
+      )}
+      {toast && <Toast kind={toast.kind} title={toast.title} message={toast.message} onClose={closeToast} />}
     </div>
   );
 }

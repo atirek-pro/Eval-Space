@@ -3,20 +3,24 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import DataUpload from "@/components/DataUpload";
+import { authRequest } from "@/lib/auth";
 import { ModelgrepError, RUN_TOP_N, displayName, fetchLeaderboard, formatValue, valueOf } from "@/lib/modelgrep";
 
 // "Run the top 25 <domain> models on your data": upload a questions CSV (saved to storage, same as
-// Bring-Your-Own-Data) and see the models it would run on. The run itself isn't built yet: the button says so.
+// Bring-Your-Own-Data), see the domain's top 25 models, and run them. The run uses the same endpoint as
+// Bring-Your-Own-Data, POST /eval/compare/top-models, with the dataset's key and these models' ids (modelgrep ids
+// are OpenRouter ids). When it's done, onResult(run) hands the answers to the page, which shows ResultsDialog.
 // Uses the browser's own <dialog>, so focus stays inside it and Esc closes it.
 const LOCKED_MESSAGE = "Please upload your dataset to run.";
 
-export default function DomainRunDialog({ domain, onClose }) {
+export default function DomainRunDialog({ domain, onClose, onResult }) {
   const ref = useRef(null);
   const tipId = useId();
   const [dataset, setDataset] = useState(null);
   const [top, setTop] = useState({ status: "loading", models: [], error: "" });
   const [attempt, setAttempt] = useState(0);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(""); // why the last run failed
+  const [running, setRunning] = useState(false);
   const main = domain.columns[0];
 
   useEffect(() => {
@@ -37,15 +41,47 @@ export default function DomainRunDialog({ domain, onClose }) {
     };
   }, [domain, attempt]);
 
-  const ready = Boolean(dataset) && top.status === "ready" && top.models.length > 0;
+  const ready = Boolean(dataset?.questions?.length) && top.status === "ready" && top.models.length > 0;
+  const locked = !ready || running;
 
-  const run = () => {
-    if (!ready) return;
-    setNotice(`Not available yet: running the top ${RUN_TOP_N} ${domain.label} models on your data isn't in place. We're working on it.`);
+  const close = () => {
+    // close it ourselves, not only through the dialog's close event, which doesn't always arrive
+    ref.current?.close();
+    onClose();
+  };
+
+  const run = async () => {
+    if (locked) return;
+    setRunning(true);
+    setNotice("");
+    try {
+      const result = await authRequest("/eval/compare/top-models", {
+        method: "POST",
+        body: { dataset_key: dataset.key, models: top.models.map((m) => m.id) },
+      });
+      onResult(result); // the page closes this dialog and shows the results
+    } catch (err) {
+      if (err.status === 401) {
+        window.location.replace("/signin");
+        return;
+      }
+      setNotice(`Comparison failed: ${err.message}`);
+      setRunning(false);
+    }
   };
 
   return (
-    <dialog className="results domainrun" ref={ref} onClose={onClose} aria-labelledby="domainrun-title">
+    <dialog
+      className="results domainrun"
+      ref={ref}
+      onClose={onClose}
+      onCancel={(e) => {
+        // Esc: close it ourselves, as with ×, instead of waiting on the close event
+        e.preventDefault();
+        close();
+      }}
+      aria-labelledby="domainrun-title"
+    >
       <header className="results__head">
         <div>
           <h2 className="results__title" id="domainrun-title">
@@ -59,11 +95,7 @@ export default function DomainRunDialog({ domain, onClose }) {
         <button
           type="button"
           className="results__close"
-          onClick={() => {
-            // close it ourselves too: the dialog's close event doesn't always arrive
-            ref.current?.close();
-            onClose();
-          }}
+          onClick={close}
           aria-label="Close"
         >
           <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -109,16 +141,26 @@ export default function DomainRunDialog({ domain, onClose }) {
       <footer className="domainrun__foot run">
         <span className={`run__wrap${ready ? "" : " is-locked"}`}>
           <button
-            className="btn btn--primary run__button"
+            className={`btn btn--primary run__button${running ? " is-running" : ""}`}
             type="button"
-            aria-disabled={!ready}
+            aria-disabled={locked}
+            aria-busy={running}
             aria-describedby={ready ? undefined : tipId}
             onClick={run}
           >
-            Run on top {RUN_TOP_N}
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            {running ? (
+              <>
+                <span className="run__spinner" aria-hidden="true"></span>
+                Running on {top.models.length} models…
+              </>
+            ) : (
+              <>
+                Run on top {RUN_TOP_N}
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </>
+            )}
           </button>
           {!ready && (
             <span className="run__tip" id={tipId} role="tooltip">
@@ -130,8 +172,13 @@ export default function DomainRunDialog({ domain, onClose }) {
             </span>
           )}
         </span>
+        {running && (
+          <p className="run__note" role="status">
+            Asking {top.models.length} models every question. This can take a few minutes.
+          </p>
+        )}
         {notice && (
-          <p className="domainrun__notice" role="status">
+          <p className="domainrun__notice" role="alert">
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path d="M8 1.75 15 14H1z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
               <path d="M8 6.5v3.25M8 11.75v.25" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
