@@ -10,6 +10,11 @@ REQUIRED_TABLES = {
     "refresh_tokens": {"session_id", "user_id", "expires_at", "revoked_at", "created_at"},
     "oauth_accounts": {"provider", "provider_user_id", "user_id", "created_at"},
     "signin_attempts": {"id", "email", "ip", "attempted_at"},
+    "rag_uploads": {"id", "user_id", "zip_key", "filename", "size_bytes", "file_count", "created_at"},
+    "rag_indexes": {
+        "id", "user_id", "upload_id", "index_key", "data_type", "chunking", "chunk_size", "chunk_overlap",
+        "embedding_model", "dimensions", "retriever", "document_count", "chunk_count", "created_at",
+    },
 }
 # Columns that must accept NULL: Google and GitHub accounts have no password.
 NULLABLE_COLUMNS = {("users", "password_hash")}

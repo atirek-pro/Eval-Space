@@ -1,2 +1,2 @@
-"""Evaluation features: calling LLMs and comparing their answers. app.py mounts the router from
-eval_features.routes."""
+"""Evaluation features, one package each: compare_models (calling LLMs and comparing their answers) and rag_playground
+(to come). app.py mounts each feature's router."""

@@ -63,12 +63,13 @@ def _bucket() -> str:
     return get_settings().neon_storage_bucket
 
 
-async def get_object(key: str) -> tuple[bytes, dict[str, str]]:
-    """The object's bytes and its user metadata. Raises StorageNotConfigured, StorageNotFound or StorageError."""
+async def get_object(key: str, bucket: str | None = None) -> tuple[bytes, dict[str, str]]:
+    """The object's bytes and its user metadata, from bucket (NEON_STORAGE_BUCKET by default). Raises
+    StorageNotConfigured, StorageNotFound or StorageError."""
     client = _client()
 
     def fetch():
-        res = client.get_object(Bucket=_bucket(), Key=key)
+        res = client.get_object(Bucket=bucket or _bucket(), Key=key)
         return res["Body"].read(), res.get("Metadata", {})
 
     try:
@@ -99,15 +100,34 @@ async def head_object(key: str) -> dict[str, str]:
         raise StorageError from exc
 
 
-async def put_object(key: str, data: bytes, content_type: str, metadata: dict[str, str] | None = None) -> None:
-    """Stores the bytes under key. Raises StorageNotConfigured or StorageError."""
+async def put_object(
+    key: str, data: bytes, content_type: str, metadata: dict[str, str] | None = None, bucket: str | None = None
+) -> None:
+    """Stores the bytes under key, in bucket (NEON_STORAGE_BUCKET by default). Raises StorageNotConfigured or
+    StorageError."""
     client = _client()
     try:
         await asyncio.to_thread(
-            client.put_object, Bucket=_bucket(), Key=key, Body=data, ContentType=content_type, Metadata=metadata or {}
+            client.put_object,
+            Bucket=bucket or _bucket(),
+            Key=key,
+            Body=data,
+            ContentType=content_type,
+            Metadata=metadata or {},
         )
     except (ClientError, BotoCoreError) as exc:
         log.warning("Neon storage upload failed (key=%s): %r", key, exc)
+        raise StorageError from exc
+
+
+async def delete_object(key: str, bucket: str | None = None) -> None:
+    """Deletes key from bucket (NEON_STORAGE_BUCKET by default); a key that isn't there is fine. Raises
+    StorageNotConfigured or StorageError."""
+    client = _client()
+    try:
+        await asyncio.to_thread(client.delete_object, Bucket=bucket or _bucket(), Key=key)
+    except (ClientError, BotoCoreError) as exc:
+        log.warning("Neon storage delete failed (key=%s): %r", key, exc)
         raise StorageError from exc
 
 

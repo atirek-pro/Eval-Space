@@ -28,10 +28,13 @@ function AiIcon() {
   );
 }
 
-function Message({ m }) {
+// one chat message; also used by the RAG Playground chat. status: "pending" (typing dots), "error", "info" (a notice
+// from the app rather than the model), or anything else for a normal reply.
+// children: anything to show under the text (e.g. a RAG answer's sources)
+export function Message({ m, children }) {
   const mine = m.role === "user";
   return (
-    <article className={`msg msg--${m.role}${m.status === "error" ? " msg--error" : ""}`}>
+    <article className={`msg msg--${m.role}${m.status === "error" || m.status === "info" ? ` msg--${m.status}` : ""}`}>
       <span className="msg__avatar">{mine ? <UserIcon /> : <AiIcon />}</span>
       <div className="msg__body">
         <header className="msg__meta">
@@ -47,6 +50,7 @@ function Message({ m }) {
         ) : (
           <p className="msg__text">{m.text}</p>
         )}
+        {children}
       </div>
     </article>
   );

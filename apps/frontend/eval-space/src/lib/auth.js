@@ -43,7 +43,8 @@ export function hasSession() {
   return localStorage.getItem(SIGNED_IN_KEY) === "1";
 }
 
-// body: sent as JSON. form: a FormData (file uploads), sent as multipart with the browser's own Content-Type.
+// body: sent as JSON. form: a FormData (sent as multipart) or a File (sent as the raw body), with the browser's own
+// Content-Type.
 // base: where path lives; the API by default, "" for this app's own routes (e.g. /api/datasets).
 async function request(path, { method = "GET", body, form, token, base = API_URL } = {}) {
   const headers = {};

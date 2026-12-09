@@ -7,8 +7,11 @@ from auth.routes import router as auth_router
 from auth.routes import sso_router
 from config import get_settings
 from database import create_pool, verify_schema
-from eval_features.llm import close_llm_clients
-from eval_features.routes import router as eval_router
+from eval_features.compare_models.llm import close_llm_clients
+from eval_features.compare_models.routes import router as eval_router
+from eval_features.rag_playground.chat import router as rag_chat_router
+from eval_features.rag_playground.routes import router as rag_router
+from eval_features.rag_playground.sessions import sweeper
 
 settings = get_settings()
 
@@ -22,7 +25,8 @@ async def lifespan(app: FastAPI):
         await pool.close()
         raise
     app.state.pool = pool
-    yield
+    async with sweeper():  # ends idle RAG chat sessions
+        yield
     await close_llm_clients()
     await pool.close()
 
@@ -33,7 +37,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=True,  # lets the browser send and store the refresh token cookie
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["Retry-After"],  # lets the frontend read how long a rate-limited sign-in must wait
 )
@@ -41,6 +45,8 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(sso_router)
 app.include_router(eval_router)
+app.include_router(rag_router)
+app.include_router(rag_chat_router)
 
 
 @app.get("/health", tags=["health"])

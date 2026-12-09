@@ -37,12 +37,12 @@ class Settings(BaseSettings):
     github_client_secret: str | None = None
     github_redirect_uri: str | None = None
 
-    # Gemini, through Google's official SDK (eval_features). /eval/query answers 503 until the key is set.
+    # Gemini, through Google's official SDK (eval_features/compare_models). /eval/query answers 503 until the key is set.
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.8-flash"  # used when a request names no model
     gemini_timeout_seconds: int = Field(default=60, ge=1)
 
-    # OpenRouter (eval_features/compare.py): one key reaches many providers' models through an
+    # OpenRouter (eval_features/compare_models/compare.py): one key reaches many providers' models through an
     # OpenAI-compatible API. /eval/compare/top-models answers 503 until the key is set.
     openrouter_api_key: str | None = None
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
@@ -63,6 +63,21 @@ class Settings(BaseSettings):
     neon_storage_bucket: str | None = None
     results_folder: str = "results"
     download_link_seconds: int = Field(default=600, ge=60, le=86400)  # how long a results download link works
+
+    # RAG Playground (eval_features/rag_playground/data_handling.py): the user's ZIP of documents goes to this bucket, at
+    # <RAG_UPLOADS_FOLDER>/<uuid>.zip, with the same storage credentials as above.
+    rag_storage_bucket: str = "eval-space-rag"
+    rag_uploads_folder: str = "uploads"
+    rag_max_zip_mb: int = Field(default=100, ge=1, le=1024)
+    rag_max_unzipped_mb: int = Field(default=500, ge=1)  # most the PDFs in one ZIP may unzip to
+    rag_indexes_folder: str = "indexes"  # FAISS indexes: <RAG_INDEXES_FOLDER>/<uuid>/ in the same bucket
+    rag_embedding_size: int = Field(default=768, ge=128, le=3072)  # Gemini embedding dimensions
+    # RAG chat sessions (eval_features/rag_playground/sessions.py): kept in this server's memory
+    rag_session_idle_minutes: int = Field(default=30, ge=1, le=1440)  # a session with no question for this long ends
+    rag_max_sessions: int = Field(default=200, ge=1)  # open sessions at most; past it the least recently used ends
+    rag_index_cache_size: int = Field(default=16, ge=1)  # loaded FAISS indexes kept for reuse (least recently used go)
+    rag_top_k: int = Field(default=5, ge=1, le=20)  # chunks given to the answer model per question
+    rag_history_turns: int = Field(default=6, ge=0, le=50)  # earlier questions and answers sent with each question
 
 
 @lru_cache
