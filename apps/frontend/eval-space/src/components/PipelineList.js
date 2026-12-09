@@ -6,12 +6,12 @@ import { CHUNKING, DATA_TYPES, EMBEDDING_MODELS, RETRIEVERS } from "@/components
 import { sharingIndex } from "@/lib/ragPipelines";
 
 // RAG Playground: the signed-in user's saved pipelines, newest first. Each one can be edited (back into the steps),
-// duplicated, played (the chat screen) or deleted (after a confirm inside its card). "New pipeline" starts the steps from scratch.
+// duplicated, played (the chat screen), run on a CSV of questions (the Run questions screen) or deleted (after a confirm inside its card). "New pipeline" starts the steps from scratch.
 const labelOf = (options, key) => options.find((o) => o.key === key)?.label ?? key;
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 
-export default function PipelineList({ pipelines, highlight, notice, onNew, onEdit, onDuplicate, onPlay, onDelete }) {
+export default function PipelineList({ pipelines, highlight, notice, onNew, onEdit, onDuplicate, onPlay, onRun, onDelete }) {
   const [confirming, setConfirming] = useState(null); // id of the pipeline asking "Delete this pipeline?"
   const [deleting, setDeleting] = useState(null); // id being deleted
   const [duplicating, setDuplicating] = useState(null); // id being duplicated
@@ -127,6 +127,12 @@ export default function PipelineList({ pipelines, highlight, notice, onNew, onEd
                       <path d="M5 3.5v9l7-4.5z" fill="currentColor" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
                     </svg>
                     Play
+                  </button>
+                  <button type="button" className="ragchat__tool pcard__run" onClick={() => onRun(p)} disabled={busy} aria-label={`Run questions on ${p.name}`}>
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M2.5 4.5 3.7 5.7 6 3.4M2.5 10.5l1.2 1.2L6 9.4M8.5 4.5h5M8.5 10.5h5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    Run questions
                   </button>
                   <button type="button" className="ragchat__tool pcard__delete" onClick={() => setConfirming(p.id)} disabled={busy} aria-label={`Delete ${p.name}`}>
                     <svg viewBox="0 0 16 16" aria-hidden="true">

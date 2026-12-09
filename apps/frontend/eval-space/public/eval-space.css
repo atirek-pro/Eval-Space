@@ -779,8 +779,55 @@ input:focus-visible + .pick__box { outline: 2px solid var(--accent); outline-off
   .ragchat__tool { padding-inline: 10px; }
   .ragchat { flex: none; height: 78dvh; } /* phone pages scroll; the conversation scrolls inside the chat */
   .ragchat__title-wrap { order: 3; flex-basis: 100%; }
-  .ragchat__tools { margin-left: auto; }
+  /* the tools get their own row under the title, wrapping as needed (the chat has four) */
+  .ragchat__tools { order: 4; flex: 1 1 100%; flex-wrap: wrap; }
+  .ragchat__tools .ragchat__tool { flex: 1 1 auto; }
 }
+/* Run questions: a CSV of questions through a pipeline (RagBatch.js), inside the chat's frame */
+.batch__body { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--s-3); width: min(900px, 100%); margin-inline: auto; padding: var(--s-4); }
+/* the drop zone grows to fit its contents (never clipped); padding leaves room for its focus ring */
+.batch__pick, .batch__ready { display: grid; gap: var(--s-3); align-content: start; overflow-y: auto; min-height: 0; padding: 4px; }
+.batch__drop { height: auto; min-height: clamp(260px, 48vh, 420px); padding-block: var(--s-5); }
+.batch__rules { display: grid; gap: 6px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.batch__rules p { margin: 0; }
+.batch__rules code { padding: 1px 5px; border-radius: 4px; color: var(--ink); background: color-mix(in oklab, var(--ink) 9%, transparent); font-size: 12px; }
+.batch__file { padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); }
+.batch__file-name { margin: 0; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.batch__file-meta { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.batch__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2); }
+.batch__run svg, .batch__download svg { width: 14px; height: 14px; }
+.batch__progress { display: grid; gap: var(--s-2); flex: none; }
+.batch__progress-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); }
+.batch__status { margin: 0; color: var(--ink); font-weight: 600; }
+.batch__avg { color: var(--muted); font-weight: 400; }
+.batch__bar { height: 6px; overflow: hidden; border-radius: 999px; background: color-mix(in oklab, var(--ink) 10%, transparent); }
+.batch__bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent, #c08a5a); transition: width .3s ease; }
+.batch__rows { display: grid; gap: var(--s-2); flex: 1; min-height: 0; margin: 0; padding: 0 4px 4px 0; overflow-y: auto; list-style: none; align-content: start; }
+.batch__row { display: grid; gap: 6px; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-md); }
+.batch__row.is-running { border-color: color-mix(in oklab, var(--accent, #c08a5a) 70%, transparent); }
+.batch__row.is-waiting, .batch__row.is-skipped { opacity: .6; }
+.batch__row.is-error { border-color: color-mix(in oklab, #d92d20 55%, transparent); }
+.batch__row-head { display: flex; align-items: flex-start; gap: var(--s-2); }
+.batch__num { flex: none; min-width: 22px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; line-height: 1.5; }
+.batch__question { flex: 1; min-width: 0; margin: 0; color: var(--ink); font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.batch__chip { display: inline-flex; flex: none; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; color: var(--muted); background: color-mix(in oklab, var(--ink) 8%, transparent); font-size: 12px; white-space: nowrap; }
+.batch__row.is-done .batch__chip { color: color-mix(in oklab, #2fbf71 80%, var(--ink)); }
+.batch__row.is-error .batch__chip { color: color-mix(in oklab, #ff8a80 85%, var(--ink)); }
+.batch__chip .run__spinner { width: 11px; height: 11px; border-color: color-mix(in oklab, var(--ink) 25%, transparent); border-top-color: var(--ink); }
+.batch__expected { margin: 0 0 0 30px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.batch__expected span { font-weight: 600; }
+.batch__answer { margin: 0 0 0 30px; color: var(--ink); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.batch__error { margin: 0 0 0 30px; color: color-mix(in oklab, #ff8a80 85%, var(--ink)); font-size: 13px; }
+.batch__row .ragchat__sources { margin-left: 30px; }
+.batch .rag__back:disabled, .batch .ragchat__tool:disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 760px) {
+  .batch__body { padding: var(--s-3); }
+  .batch__drop { min-height: 240px; padding-block: var(--s-4); }
+  .batch__actions { justify-content: stretch; }
+  .batch__actions > .btn { flex: 1 1 auto; justify-content: center; }
+  .batch__expected, .batch__answer, .batch__error, .batch__row .ragchat__sources { margin-left: 0; }
+}
+
 /* the user's saved pipelines: a list of cards, each with Edit, Duplicate and Play */
 .rag__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
 .rag__to-list { display: inline-flex; align-items: center; gap: 6px; }
