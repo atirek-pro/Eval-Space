@@ -10,7 +10,8 @@ import { getMe, hasSession, signOut } from "@/lib/auth";
 // Only for signed-in people: without a session, or once it can't be refreshed, it opens /signin. The page is
 // always rendered (Next.js validates every segment for instant navigation, and a page that isn't rendered
 // can't be checked), but it stays hidden and inert until the API has confirmed who is signed in.
-// Each feature is a group: a heading, then its sub-sections as links. Collapsed, only the sub-section icons show.
+// A feature is either a dropdown (a heading that shows or hides its sub-sections, open by default on its own pages)
+// or a single link straight to its screen. Collapsed, only the icons show: every sub-section's, and each link's.
 const FEATURES = [
   {
     base: "/dashboard/compare-models",
@@ -50,6 +51,18 @@ const FEATURES = [
       },
     ],
   },
+  {
+    base: "/dashboard/rag-playground",
+    href: "/dashboard/rag-playground",
+    label: "RAG Playground",
+    icon: (
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M4 5.5C4 4.4 6.7 3.5 10 3.5s6 .9 6 2-2.7 2-6 2-6-.9-6-2zM4 5.5v4.5c0 1.1 2.7 2 6 2s6-.9 6-2V5.5M4 10v4.5c0 1.1 2.7 2 6 2 .7 0 1.4 0 2-.1" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <circle cx="15" cy="15" r="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        <path d="m16.5 16.5 1.5 1.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
 ];
 
 const SIDEBAR_KEY = "evalspace.sidebar";
@@ -60,6 +73,12 @@ export default function AppShell({ children }) {
   const [error, setError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [sideOpen, setSideOpen] = useState(true);
+  // A dropdown is open on its own pages and folded elsewhere (so RAG Playground shows on its own). Opening or closing
+  // one by hand lasts until the page changes.
+  const [toggled, setToggled] = useState({ path: "", open: {} });
+  const isOpen = (base) => (toggled.path === pathname ? toggled.open[base] : undefined) ?? pathname.startsWith(base);
+  const toggleGroup = (base) =>
+    setToggled((t) => ({ path: pathname, open: { ...(t.path === pathname ? t.open : {}), [base]: !isOpen(base) } }));
 
   // the sidebar's open/closed choice is remembered; read after mount so the server and first render agree
   useEffect(() => {
@@ -69,7 +88,7 @@ export default function AppShell({ children }) {
   // phones: the sub-sections are a row of tabs that can scroll sideways; keep the current one in view
   useEffect(() => {
     const nav = document.querySelector(".app__nav");
-    const current = nav?.querySelector('.app__sublink[aria-current="page"]');
+    const current = nav?.querySelector('.app__link[aria-current="page"]');
     if (!nav || !current || nav.scrollWidth <= nav.clientWidth) return;
     const left = current.offsetLeft - nav.offsetLeft;
     if (left < nav.scrollLeft || left + current.offsetWidth > nav.scrollLeft + nav.clientWidth) {
@@ -152,26 +171,50 @@ export default function AppShell({ children }) {
 
           <nav className="app__nav" aria-label="Features">
             <p className="app__label">Features</p>
-            {FEATURES.map(({ base, label, icon, items }) => (
-              <div className="app__group" key={base} role="group" aria-label={label}>
-                <p className={`app__group-head${pathname.startsWith(base) ? " is-current" : ""}`} aria-hidden="true">
+            {FEATURES.map(({ base, href, label, icon, items }) =>
+              items ? (
+                <div className="app__group" key={base} role="group" aria-label={label}>
+                  <button
+                    type="button"
+                    className={`app__group-head${pathname.startsWith(base) ? " is-current" : ""}`}
+                    aria-expanded={isOpen(base)}
+                    aria-controls={`app-items-${base.split("/").pop()}`}
+                    onClick={() => toggleGroup(base)}
+                  >
+                    {icon}
+                    <span className="app__text">{label}</span>
+                    <svg className="app__chevron" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="m4.5 6.5 3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </button>
+                  <div className={`app__items${isOpen(base) ? "" : " is-folded"}`} id={`app-items-${base.split("/").pop()}`}>
+                    {items.map((item) => (
+                      <Link
+                        key={item.href}
+                        className="app__link app__sublink"
+                        href={item.href}
+                        title={sideOpen ? undefined : `${label}: ${item.label}`}
+                        aria-current={pathname === item.href ? "page" : undefined}
+                      >
+                        {item.icon}
+                        <span className="app__text">{item.label}</span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <Link
+                  key={base}
+                  className="app__link app__feature"
+                  href={href}
+                  title={sideOpen ? undefined : label}
+                  aria-current={pathname.startsWith(base) ? "page" : undefined}
+                >
                   {icon}
                   <span className="app__text">{label}</span>
-                </p>
-                {items.map((item) => (
-                  <Link
-                    key={item.href}
-                    className="app__link app__sublink"
-                    href={item.href}
-                    title={sideOpen ? undefined : `${label}: ${item.label}`}
-                    aria-current={pathname === item.href ? "page" : undefined}
-                  >
-                    {item.icon}
-                    <span className="app__text">{item.label}</span>
-                  </Link>
-                ))}
-              </div>
-            ))}
+                </Link>
+              )
+            )}
           </nav>
 
           <div className="app__account">

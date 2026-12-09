@@ -45,3 +45,40 @@ CREATE TABLE IF NOT EXISTS signin_attempts (
 CREATE INDEX IF NOT EXISTS signin_attempts_email_idx ON signin_attempts (email, attempted_at);
 CREATE INDEX IF NOT EXISTS signin_attempts_ip_idx ON signin_attempts (ip, attempted_at);
 CREATE INDEX IF NOT EXISTS signin_attempts_attempted_at_idx ON signin_attempts (attempted_at);
+
+-- RAG Playground: a ZIP of documents a user uploaded (POST /rag/upload). The ZIP itself lives in object storage
+-- (RAG_STORAGE_BUCKET); zip_key is its path there, e.g. uploads/<uuid>.zip.
+CREATE TABLE IF NOT EXISTS rag_uploads (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    zip_key    TEXT NOT NULL UNIQUE,
+    filename   TEXT NOT NULL,                             -- the name the user's file had
+    size_bytes BIGINT NOT NULL CHECK (size_bytes > 0),
+    file_count INTEGER NOT NULL CHECK (file_count >= 0),  -- files listed inside the ZIP
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS rag_uploads_user_id_idx ON rag_uploads (user_id, created_at DESC);
+
+-- RAG Playground: a FAISS index built from one of those uploads (POST /rag/index), with the choices it was built
+-- with. The index lives in object storage too; index_key is its folder there, e.g. indexes/<uuid> (holding
+-- index.faiss and chunks.json). Deleting the upload or the user deletes their indexes' rows.
+CREATE TABLE IF NOT EXISTS rag_indexes (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    upload_id       UUID NOT NULL REFERENCES rag_uploads(id) ON DELETE CASCADE,
+    index_key       TEXT NOT NULL UNIQUE,
+    data_type       TEXT NOT NULL CHECK (data_type IN ('pdf', 'multimodal')),
+    chunking        TEXT NOT NULL CHECK (chunking IN ('fixed', 'recursive', 'semantic')),
+    chunk_size      INTEGER NOT NULL CHECK (chunk_size BETWEEN 100 AND 8000),
+    chunk_overlap   INTEGER NOT NULL CHECK (chunk_overlap >= 0 AND chunk_overlap * 2 < chunk_size),
+    embedding_model TEXT NOT NULL,                         -- e.g. gemini-embedding-001, text-embedding-3-small
+    dimensions      INTEGER NOT NULL CHECK (dimensions > 0),
+    retriever       TEXT NOT NULL CHECK (retriever IN ('vanilla', 'hybrid', 'rerank')),
+    document_count  INTEGER NOT NULL DEFAULT 0,            -- PDFs read
+    chunk_count     INTEGER NOT NULL DEFAULT 0,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS rag_indexes_user_id_idx ON rag_indexes (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS rag_indexes_upload_id_idx ON rag_indexes (upload_id);
