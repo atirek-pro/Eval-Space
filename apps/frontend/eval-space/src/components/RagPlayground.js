@@ -9,6 +9,7 @@ import CreateIndexDialog, { CHUNKING, DATA_TYPES, EMBEDDING_MODELS, RETRIEVERS }
 import DataSourcePicker from "@/components/DataSourcePicker";
 import DocumentList from "@/components/DocumentList";
 import PipelineList from "@/components/PipelineList";
+import RagBatch from "@/components/RagBatch";
 import RagChat from "@/components/RagChat";
 import SynthesizerSettings, { synthProblem } from "@/components/SynthesizerSettings";
 
@@ -35,7 +36,7 @@ export default function RagPlayground() {
   const [index, setIndex] = useState(null); // the last index built from that ZIP (the /rag/index response)
   const [synth, setSynth] = useState({ model: "", prompt: "" }); // step 3: the answer model and its system prompt
   const synthIssue = synthProblem(synth);
-  const [view, setView] = useState("loading"); // "loading" | "list" | "build" | "chat"
+  const [view, setView] = useState("loading"); // "loading" | "list" | "build" | "chat" | "batch"
   const [userId, setUserId] = useState(null);
   const [pipelines, setPipelines] = useState([]); // the user's saved pipelines, newest first
   const [editing, setEditing] = useState(null); // the saved pipeline being edited in the steps, or null for a new one
@@ -156,6 +157,12 @@ export default function RagPlayground() {
     setView("chat");
   };
 
+  // "Run questions": a CSV of questions through the pipeline, one by one
+  const runQuestions = (pipeline) => {
+    setActive(pipeline);
+    setView("batch");
+  };
+
   const goTo = (step) => {
     setNotice("");
     setCurrent(step);
@@ -210,6 +217,7 @@ export default function RagPlayground() {
           onEdit={openBuilder}
           onDuplicate={duplicate}
           onPlay={play}
+          onRun={runQuestions}
           onDelete={remove}
         />
       ) : view === "chat" ? (
@@ -220,7 +228,10 @@ export default function RagPlayground() {
           synth={active.synth}
           onBack={showList}
           onEdit={() => openBuilder(active)}
+          onRunQuestions={() => setView("batch")}
         />
+      ) : view === "batch" ? (
+        <RagBatch pipeline={active} onBack={showList} onChat={() => setView("chat")} />
       ) : (
         <>
           <ol className="steps" aria-label="RAG Playground steps">

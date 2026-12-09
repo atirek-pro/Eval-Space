@@ -18,7 +18,7 @@ const MAX_QUESTION = 8000; // as the API allows
 
 const signInAgain = () => window.location.replace("/signin");
 
-export default function RagChat({ name, upload, index, synth, onBack, onEdit }) {
+export default function RagChat({ name, upload, index, synth, onBack, onEdit, onRunQuestions }) {
   const id = useId();
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState("");
@@ -158,6 +158,9 @@ export default function RagChat({ name, upload, index, synth, onBack, onEdit }) 
           <button type="button" className="ragchat__tool ragchat__newchat" disabled={!messages.length || busy} onClick={newChat}>
             New chat
           </button>
+          <button type="button" className="ragchat__tool ragchat__batch" onClick={onRunQuestions} disabled={busy}>
+            Run questions
+          </button>
           <button type="button" className="ragchat__tool ragchat__edit" onClick={onEdit}>
             Edit pipeline
           </button>
@@ -251,7 +254,7 @@ function Connection({ conn, onRetry }) {
 }
 
 // the passages the answer was given, numbered as it cites them, and how long the answer took
-function Sources({ sources, timings }) {
+export function Sources({ sources, timings }) {
   return (
     <details className="ragchat__sources">
       <summary>
