@@ -820,12 +820,63 @@ input:focus-visible + .pick__box { outline: 2px solid var(--accent); outline-off
 .batch__error { margin: 0 0 0 30px; color: color-mix(in oklab, #ff8a80 85%, var(--ink)); font-size: 13px; }
 .batch__row .ragchat__sources { margin-left: 30px; }
 .batch .rag__back:disabled, .batch .ragchat__tool:disabled { opacity: .45; cursor: not-allowed; }
+/* the retrieval evaluation: precision@K and recall@K (RAGAS), under the progress bar and on each question */
+.batch__eval { display: grid; grid-template-columns: auto 1fr; gap: var(--s-3) var(--s-5); align-items: center; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in oklab, var(--accent, #c08a5a) 6%, transparent); }
+.batch__eval-main { display: flex; gap: var(--s-5); }
+.batch__metric { display: grid; gap: 2px; }
+.batch__metric-label { color: var(--muted); font-size: 12.5px; font-weight: 600; letter-spacing: .02em; }
+.batch__metric-value { color: var(--ink); font: 600 30px / 1.1 var(--font-display); font-variant-numeric: tabular-nums; }
+.batch__eval-side { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); min-width: 0; }
+.batch__eval-table { border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.batch__eval-table th, .batch__eval-table td { padding: 2px 10px; text-align: right; }
+.batch__eval-table thead th { color: var(--muted); font-weight: 600; }
+.batch__eval-table tbody th { color: var(--muted); font-weight: 500; }
+.batch__eval-table td { color: var(--ink); }
+.batch__eval-table tr.is-k td, .batch__eval-table tr.is-k th { color: var(--ink); font-weight: 700; }
+.batch__eval-meta { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.batch__eval-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); margin: 0; color: var(--muted); font-size: 13px; }
+.batch__eval-note.is-error { color: color-mix(in oklab, #ff8a80 85%, var(--ink)); }
+.batch__truth { font-size: 12.5px; }
+.batch__row-scores { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--s-3); margin: 0 0 0 30px; font-size: 12.5px; }
+.batch__score { padding: 2px 8px; border-radius: 999px; color: var(--ink); background: color-mix(in oklab, var(--accent, #c08a5a) 16%, transparent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.batch__hits { color: var(--muted); }
+/* the LLM judge (DeepEval): the option on the ready stage, its scores under the progress bar and on each answer */
+.batch__judge-option { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-md); }
+.batch__judge-toggle { display: flex; align-items: flex-start; gap: var(--s-2); flex: 1 1 320px; min-width: 0; color: var(--ink); font-size: 14px; cursor: pointer; }
+.batch__judge-toggle input { flex: none; width: 16px; height: 16px; margin-top: 2px; accent-color: var(--accent, #c08a5a); }
+.batch__judge-toggle small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.batch__judge-runs { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--muted); font-size: 13px; }
+.batch__judge-runs select { padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r-sm, 6px); color: var(--ink); background: transparent; font: inherit; }
+.batch__judge-runs option { color: #111; }
+.batch__bar.is-judge > span { background: color-mix(in oklab, var(--accent, #c08a5a) 60%, #6c8cff); }
+.batch__judge .batch__eval-side { display: grid; gap: var(--s-2); }
+.batch__judge-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 4px var(--s-3); margin: 0; padding: 0; list-style: none; }
+.batch__judge-tile { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 0 var(--s-2); padding: 4px 8px; border-radius: var(--r-sm, 6px); background: color-mix(in oklab, var(--ink) 4%, transparent); font-size: 12.5px; }
+.batch__judge-tile-name { color: var(--muted); font-weight: 500; }
+.batch__judge-tile-score { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
+.batch__judge-tile-meta { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.batch__judge-na { font-style: italic; }
+/* short screens: with both score panels, the scores scroll on their own so the questions list keeps room */
+@media (max-height: 760px) and (min-width: 761px) {
+  .batch__progress { max-height: 44vh; overflow-y: auto; padding-right: 4px; }
+}
+.batch__row-judge { margin-left: 30px; font-size: 12.5px; }
+.batch__row-judge > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-weight: 600; cursor: pointer; }
+.batch__judge-list { display: grid; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.batch__judge-item { padding: 6px 8px; border-radius: var(--r-sm, 6px); background: color-mix(in oklab, var(--ink) 4%, transparent); }
+.batch__judge-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--s-2); margin: 0; }
+.batch__judge-head .batch__error { margin: 0; }
+.batch__judge-name { min-width: 150px; color: var(--ink); font-weight: 600; }
+.batch__judge-reason { margin: 4px 0 0; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .batch__body { padding: var(--s-3); }
   .batch__drop { min-height: 240px; padding-block: var(--s-4); }
   .batch__actions { justify-content: stretch; }
   .batch__actions > .btn { flex: 1 1 auto; justify-content: center; }
-  .batch__expected, .batch__answer, .batch__error, .batch__row .ragchat__sources { margin-left: 0; }
+  .batch__expected, .batch__answer, .batch__error, .batch__row .ragchat__sources, .batch__row-scores, .batch__row-judge { margin-left: 0; }
+  .batch__judge-name { min-width: 0; }
+  .batch__eval { grid-template-columns: 1fr; padding: var(--s-3); }
+  .batch__metric-value { font-size: 24px; }
 }
 
 /* the user's saved pipelines: a list of cards, each with Edit, Duplicate and Play */
