@@ -193,6 +193,7 @@ async def sweep_forever() -> None:
 
 @contextlib.asynccontextmanager
 async def sweeper():
+    """Started with the app (app.py): ends idle sessions; at shutdown, also stops running RAG evaluations and judgements."""
     task = asyncio.create_task(sweep_forever())
     try:
         yield
@@ -200,6 +201,10 @@ async def sweeper():
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        from . import evaluation, judging  # here, not at the top: they import this module
+
+        await evaluation.stop_all()  # running RAG evaluations and judgements stop with the server
+        await judging.stop_all()
 
 
 INSTRUCTIONS = (

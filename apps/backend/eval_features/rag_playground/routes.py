@@ -18,23 +18,38 @@ the index is rebuilt from its ZIP into a new folder, the row keeps its id and po
 
 POST /rag/indexes/{id}/duplicate: a copy of one of the user's indexes with its own id: both files copied into a new
 folder (no re-embedding) and a new rag_indexes row with the same upload and settings.
+
+/rag/evaluations: RAGAS precision@K and recall@K of a pipeline's retrieval against the user's ground truth
+(evaluation.py does the work). POST {index_id, rows: [{question, references}], ks?} starts one in the background
+(202); GET /rag/evaluations lists the user's, GET /rag/evaluations/{id} is polled for progress and results,
+POST /rag/evaluations/{id}/stop stops one (what's done is kept), DELETE /rag/evaluations/{id} forgets it.
+
+/rag/judgements: LLM-as-a-judge scores of a pipeline's answers with DeepEval, each the mean of several judge runs
+(judging.py does the work). GET /rag/judgements/metrics lists the metrics, limits and defaults; POST {rows: [{question,
+answer, contexts, expected_answer?}], metrics?, judge_models?, runs?, temperature?, with_reasons?, label?} starts one
+in the background (202); then list, get, stop and delete as for evaluations.
 """
+import asyncio
 import logging
 import uuid
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Annotated, Literal
 
 import httpx2
 import openai
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from google.genai import errors as genai_errors
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from auth.routes import current_user
 from config import get_settings
-from eval_features.compare_models.llm import LLMNotConfigured, OpenRouterNotConfigured
+from eval_features.compare_models.llm import LLMNotConfigured, OpenRouterNotConfigured, get_gemini_client
+from eval_features.compare_models.schemas import ModelName
+from eval_features.compare_models.schemas import Query as QuestionText  # (fastapi's Query is used above)
 from storage import StorageError, StorageNotConfigured, delete_object
 
+from . import evaluation, judging
 from .chunkers import get_chunker
 from .data_handling import (
     ZipInvalid,
@@ -62,7 +77,7 @@ from .records import (
     rebuild_index_row,
     set_index_retriever,
 )
-from .sessions import forget_index
+from .sessions import forget_index, load_cached
 
 log = logging.getLogger(__name__)
 
@@ -398,3 +413,404 @@ async def duplicate_index(index_id: uuid.UUID, request: Request, user: Annotated
         await remove_files(new_key)  # don't leave the copied files behind without a row
         raise
     return IndexCopy(id=new_id, upload_id=found["upload_id"], index_key=new_key)
+
+
+def _short(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+async def _settled(job, seconds: float = 5.0) -> None:
+    """Waits (briefly) for a stopped evaluation's or judgement's task to finish, so the reply shows it stopped."""
+    if job.task is not None and not job.task.done():
+        await asyncio.wait({job.task}, timeout=seconds)
+
+
+# --- /rag/evaluations: RAGAS precision@K and recall@K of the retriever (evaluation.py) ---
+
+PlaceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+EVALUATION_NOT_FOUND = "That evaluation wasn't found. Finished evaluations are kept for an hour."
+
+
+class GroundTruth(BaseModel):
+    question: QuestionText
+    # where the answer is: "folder/file.pdf#page", or "file.pdf" for any page (the CSV's reference_sources column)
+    references: list[PlaceText] = Field(min_length=1, max_length=evaluation.MAX_REFERENCES)
+
+    @field_validator("references")
+    @classmethod
+    def valid_places(cls, value: list[str]) -> list[str]:
+        for text in value:
+            try:
+                evaluation.parse_place(text)
+            except evaluation.BadPlace as exc:
+                raise ValueError(str(exc))
+        return value
+
+
+class StartEvaluation(BaseModel):
+    index_id: uuid.UUID  # the pipeline's index (rag_indexes.id)
+    rows: list[GroundTruth] = Field(min_length=1, max_length=evaluation.MAX_QUESTIONS)
+    # RAG_TOP_K if not given
+    ks: list[Annotated[int, Field(ge=1, le=evaluation.MAX_K)]] | None = Field(default=None, min_length=1, max_length=evaluation.MAX_KS)
+
+
+class AtK(BaseModel):
+    precision: float | None  # 0 to 1; None: nothing was retrieved
+    recall: float | None
+
+
+class EvaluationSummary(BaseModel):
+    at_k: dict[str, AtK]  # by K: the means over the questions evaluated
+    evaluated: int
+    failed: int  # questions that couldn't be searched
+    avg_retrieval_ms: int | None
+
+
+class Retrieved(BaseModel):
+    rank: int
+    source: str
+    page: int
+    kind: str
+    score: float
+    relevant: bool  # in the question's ground truth
+
+
+class EvaluationRow(BaseModel):
+    question: str
+    references: list[str]  # the ground truth, as read ("file.pdf#2", lowercased)
+    retrieved: list[Retrieved]  # the top max(ks), best first
+    retrieval_ms: int | None
+    error: str | None
+    scores: dict[str, AtK] | None  # by K; None until done, or when it failed
+
+
+class EvaluationProgress(BaseModel):
+    total: int
+    done: int
+
+
+class EvaluationBrief(BaseModel):
+    id: uuid.UUID
+    index_id: uuid.UUID
+    status: Literal["running", "done", "failed", "stopped"]
+    error: str | None
+    retriever: str
+    ks: list[int]
+    progress: EvaluationProgress
+    summary: EvaluationSummary
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class EvaluationResult(EvaluationBrief):
+    rows: list[EvaluationRow]
+
+
+_EVALUATION_LOOKUP = {401: {"description": "Not signed in"}, 404: {"description": "No such evaluation, or not this user's"}}
+
+
+@router.post(
+    "/evaluations",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=EvaluationResult,
+    summary="Measure a pipeline's retrieval with RAGAS: precision@K and recall@K against the user's ground truth",
+    responses={
+        401: {"description": "Not signed in"},
+        404: {"description": "No such index (or its files), or not this user's"},
+        409: {"description": "This user already has an evaluation running"},
+        422: {"description": "Invalid questions, ground truth or K, or a ground-truth file that isn't in the documents"},
+        502: {"description": "File storage failed"},
+        503: {"description": "File storage isn't set up on this server"},
+    },
+)
+async def start_evaluation(body: StartEvaluation, request: Request, user: Annotated[dict, Depends(current_user)]) -> dict:
+    user_id = str(user["id"])
+    if evaluation.EVALUATIONS.running_for(user_id) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "An evaluation is already running. Wait for it to finish or stop it.")
+    found = await get_index(request.app.state.pool, user["id"], body.index_id)  # ownership comes from the database
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That index wasn't found.")
+    try:
+        index, _ = await load_cached(found["index_key"], user_id)  # loaded once (or reused) for every question
+    except IndexNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That index's files weren't found.")
+    except StorageNotConfigured:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "File storage isn't set up on this server")
+    except StorageError:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "File storage failed. Try again.")
+
+    rows = [
+        evaluation.Row(question=r.question, references=list(dict.fromkeys(evaluation.parse_place(t) for t in r.references)))
+        for r in body.rows
+    ]
+    problems = [  # named by question: the caller may send only some of its file's rows
+        f'"{file}" (for "{_short(row.question)}") isn\'t in this pipeline\'s documents.'
+        for row in rows
+        for file in evaluation.unknown_files(row.references, index.chunks)
+    ]
+    if problems:  # most likely a typo: say so now rather than score it 0
+        more = f" (and {len(problems) - 5} more)" if len(problems) > 5 else ""
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, " ".join(problems[:5]) + more)
+
+    ev = evaluation.start(
+        evaluation.Evaluation(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            index_id=body.index_id,
+            index=index,
+            retriever=found["retriever"],  # the index's current retriever, as in the chat
+            ks=tuple(sorted(set(body.ks or [get_settings().rag_top_k]))),
+            rows=rows,
+        )
+    )
+    return evaluation.as_dict(ev)
+
+
+@router.get("/evaluations", response_model=list[EvaluationBrief], summary="The user's evaluations, newest first")
+async def list_evaluations(user: Annotated[dict, Depends(current_user)]) -> list[dict]:
+    return [evaluation.as_dict(ev, with_rows=False) for ev in evaluation.EVALUATIONS.for_user(str(user["id"]))]
+
+
+@router.get("/evaluations/{evaluation_id}", response_model=EvaluationResult, summary="An evaluation's progress and results", responses=_EVALUATION_LOOKUP)
+async def get_evaluation(evaluation_id: uuid.UUID, user: Annotated[dict, Depends(current_user)]) -> dict:
+    ev = evaluation.EVALUATIONS.get(evaluation_id, str(user["id"]))
+    if ev is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, EVALUATION_NOT_FOUND)
+    return evaluation.as_dict(ev)
+
+
+@router.post("/evaluations/{evaluation_id}/stop", response_model=EvaluationResult, summary="Stop a running evaluation", responses=_EVALUATION_LOOKUP)
+async def stop_evaluation(evaluation_id: uuid.UUID, user: Annotated[dict, Depends(current_user)]) -> dict:
+    ev = evaluation.EVALUATIONS.get(evaluation_id, str(user["id"]))
+    if ev is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, EVALUATION_NOT_FOUND)
+    if ev.running:
+        evaluation.stop(ev)
+        await _settled(ev)
+    return evaluation.as_dict(ev)
+
+
+@router.delete("/evaluations/{evaluation_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Forget an evaluation", responses=_EVALUATION_LOOKUP)
+async def delete_evaluation(evaluation_id: uuid.UUID, user: Annotated[dict, Depends(current_user)]) -> Response:
+    ev = evaluation.EVALUATIONS.get(evaluation_id, str(user["id"]))
+    if ev is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, EVALUATION_NOT_FOUND)
+    evaluation.stop(ev)
+    await _settled(ev)
+    evaluation.EVALUATIONS.remove(ev.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- /rag/judgements: LLM-as-a-judge with DeepEval, several runs averaged (judging.py) ---
+
+JudgeMetricName = Literal[
+    "answer_relevancy", "faithfulness", "contextual_relevancy", "contextual_precision", "contextual_recall",
+    "correctness", "answer_quality", "bias", "toxicity",
+]
+JudgeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
+JudgementLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+JUDGEMENT_NOT_FOUND = "That judgement wasn't found. Finished judgements are kept for an hour."
+
+
+class Answered(BaseModel):
+    question: QuestionText
+    answer: JudgeText  # the pipeline's answer
+    contexts: list[JudgeText] = Field(default_factory=list, max_length=judging.MAX_CONTEXTS)  # the passages it got, in rank order
+    expected_answer: JudgeText | None = None  # needed by correctness, contextual precision and contextual recall
+
+
+class StartJudgement(BaseModel):
+    rows: list[Answered] = Field(min_length=1, max_length=judging.MAX_QUESTIONS)
+    metrics: list[JudgeMetricName] | None = Field(default=None, min_length=1)  # all of them if not given
+    judge_models: list[ModelName] | None = Field(default=None, min_length=1, max_length=judging.MAX_JUDGES)  # GEMINI_MODEL if not given
+    runs: int = Field(default=judging.DEFAULT_RUNS, ge=1, le=judging.MAX_RUNS)  # judged this many times each, then averaged
+    temperature: float = Field(default=judging.DEFAULT_TEMPERATURE, ge=0.0, le=2.0)  # the judge's; above 0 so runs can differ
+    with_reasons: bool = True  # each run explains its score (one more judge call per run)
+    label: JudgementLabel | None = None  # e.g. the pipeline's name
+
+    @model_validator(mode="after")
+    def not_too_many(self):
+        metrics = set(self.metrics or judging.METRICS)
+        total = len(self.rows) * len(metrics) * self.runs
+        if total > judging.MAX_TOTAL_RUNS:
+            raise ValueError(
+                f"That's {total} judge runs ({len(self.rows)} questions x {len(metrics)} metrics x {self.runs} runs); "
+                f"the limit is {judging.MAX_TOTAL_RUNS}. Use fewer questions, metrics or runs."
+            )
+        return self
+
+
+class JudgeMetricInfo(BaseModel):
+    name: str
+    label: str
+    description: str
+    needs_contexts: bool
+    needs_expected: bool
+
+
+class JudgingOptions(BaseModel):
+    metrics: list[JudgeMetricInfo]
+    default_judge_model: str
+    default_runs: int
+    max_runs: int
+    max_judges: int
+    max_questions: int
+    max_total_runs: int
+    default_temperature: float
+    threshold: float
+
+
+class JudgementProgress(BaseModel):
+    total_runs: int
+    done_runs: int
+    questions: int
+
+
+class JudgeMetricSummary(BaseModel):
+    mean: float | None  # over the questions it scored (each question's score being the mean of its runs)
+    avg_stdev: float | None  # how much the runs disagreed, on average
+    pass_rate: float | None  # share of questions at or above the threshold
+    scored: int
+    not_applicable: int  # questions without what it needs (passages or an expected answer)
+    failed: int
+
+
+class JudgementSummary(BaseModel):
+    overall: float | None  # the mean of the metric means
+    threshold: float
+    metrics: dict[str, JudgeMetricSummary]
+
+
+class JudgeRun(BaseModel):
+    judge_model: str
+    score: float | None
+    reason: str | None = None
+    error: str | None = None
+
+
+class JudgeMetricResult(BaseModel):
+    applicable: bool
+    mean: float | None = None
+    stdev: float | None = None
+    min: float | None = None
+    max: float | None = None
+    scored_runs: int | None = None
+    runs: list[JudgeRun] | None = None
+    error: str | None = None
+
+
+class JudgementRow(BaseModel):
+    question: str
+    scores: dict[str, JudgeMetricResult]  # filled in as each metric finishes
+
+
+class JudgementBrief(BaseModel):
+    id: uuid.UUID
+    label: str | None
+    status: Literal["running", "done", "failed", "stopped"]
+    error: str | None
+    metrics: list[str]
+    judge_models: list[str]
+    runs: int
+    temperature: float
+    progress: JudgementProgress
+    summary: JudgementSummary
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class JudgementResult(JudgementBrief):
+    rows: list[JudgementRow]
+
+
+_JUDGEMENT_LOOKUP = {401: {"description": "Not signed in"}, 404: {"description": "No such judgement, or not this user's"}}
+
+
+@router.get("/judgements/metrics", response_model=JudgingOptions, summary="The judge metrics, limits and defaults")
+async def judging_options(user: Annotated[dict, Depends(current_user)]) -> JudgingOptions:
+    return JudgingOptions(
+        metrics=[
+            JudgeMetricInfo(name=m.name, label=m.label, description=m.description, needs_contexts=m.needs_contexts, needs_expected=m.needs_expected)
+            for m in judging.METRICS.values()
+        ],
+        default_judge_model=get_settings().gemini_model,
+        default_runs=judging.DEFAULT_RUNS,
+        max_runs=judging.MAX_RUNS,
+        max_judges=judging.MAX_JUDGES,
+        max_questions=judging.MAX_QUESTIONS,
+        max_total_runs=judging.MAX_TOTAL_RUNS,
+        default_temperature=judging.DEFAULT_TEMPERATURE,
+        threshold=judging.THRESHOLD,
+    )
+
+
+@router.post(
+    "/judgements",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=JudgementResult,
+    summary="Judge a pipeline's answers with DeepEval (LLM as a judge, several runs averaged), in the background",
+    responses={
+        401: {"description": "Not signed in"},
+        409: {"description": "This user already has a judgement running"},
+        422: {"description": "Invalid questions, metrics, judge models or runs, or too many runs in all"},
+        503: {"description": "Gemini isn't set up on this server"},
+    },
+)
+async def start_judgement(body: StartJudgement, user: Annotated[dict, Depends(current_user)]) -> dict:
+    user_id = str(user["id"])
+    if judging.JUDGEMENTS.running_for(user_id) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A judgement is already running. Wait for it to finish or stop it.")
+    try:
+        get_gemini_client()  # the judge needs it: say so now rather than fail every run
+    except LLMNotConfigured:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Gemini isn't set up on this server")
+    chosen = set(body.metrics or judging.METRICS)
+    j = judging.start(
+        judging.Judgement(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            rows=[judging.Row(question=r.question, answer=r.answer, contexts=list(r.contexts), expected=r.expected_answer) for r in body.rows],
+            metrics=tuple(m for m in judging.METRICS if m in chosen),  # always in the same order
+            judges=tuple(dict.fromkeys(body.judge_models or [get_settings().gemini_model])),
+            runs=body.runs,
+            temperature=body.temperature,
+            with_reasons=body.with_reasons,
+            label=body.label,
+        )
+    )
+    return judging.as_dict(j)
+
+
+@router.get("/judgements", response_model=list[JudgementBrief], summary="The user's judgements, newest first")
+async def list_judgements(user: Annotated[dict, Depends(current_user)]) -> list[dict]:
+    return [judging.as_dict(j, with_rows=False) for j in judging.JUDGEMENTS.for_user(str(user["id"]))]
+
+
+@router.get("/judgements/{judgement_id}", response_model=JudgementResult, summary="A judgement's progress and results", responses=_JUDGEMENT_LOOKUP)
+async def get_judgement(judgement_id: uuid.UUID, user: Annotated[dict, Depends(current_user)]) -> dict:
+    j = judging.JUDGEMENTS.get(judgement_id, str(user["id"]))
+    if j is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, JUDGEMENT_NOT_FOUND)
+    return judging.as_dict(j)
+
+
+@router.post("/judgements/{judgement_id}/stop", response_model=JudgementResult, summary="Stop a running judgement", responses=_JUDGEMENT_LOOKUP)
+async def stop_judgement(judgement_id: uuid.UUID, user: Annotated[dict, Depends(current_user)]) -> dict:
+    j = judging.JUDGEMENTS.get(judgement_id, str(user["id"]))
+    if j is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, JUDGEMENT_NOT_FOUND)
+    if j.running:
+        judging.stop(j)
+        await _settled(j)
+    return judging.as_dict(j)
+
+
+@router.delete("/judgements/{judgement_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Forget a judgement", responses=_JUDGEMENT_LOOKUP)
+async def delete_judgement(judgement_id: uuid.UUID, user: Annotated[dict, Depends(current_user)]) -> Response:
+    j = judging.JUDGEMENTS.get(judgement_id, str(user["id"]))
+    if j is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, JUDGEMENT_NOT_FOUND)
+    judging.stop(j)
+    await _settled(j)
+    judging.JUDGEMENTS.remove(j.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
