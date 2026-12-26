@@ -82,3 +82,55 @@ CREATE TABLE IF NOT EXISTS rag_indexes (
 
 CREATE INDEX IF NOT EXISTS rag_indexes_user_id_idx ON rag_indexes (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS rag_indexes_upload_id_idx ON rag_indexes (upload_id);
+
+-- RAG Playground: what an index build found (pages, tables, images). Known only right after a build, so NULL for
+-- indexes built before these columns existed.
+ALTER TABLE rag_indexes ADD COLUMN IF NOT EXISTS page_count  INTEGER;
+ALTER TABLE rag_indexes ADD COLUMN IF NOT EXISTS table_count INTEGER;
+ALTER TABLE rag_indexes ADD COLUMN IF NOT EXISTS image_count INTEGER;
+
+-- RAG Playground: a saved pipeline: an index (and through it the upload it was built from) plus the answer model and
+-- system prompt that answer questions from it. Older pipelines can share an index (index_id isn't unique). Deleting
+-- the index or the user deletes the pipeline.
+CREATE TABLE IF NOT EXISTS rag_pipelines (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    index_id      UUID NOT NULL REFERENCES rag_indexes(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+    answer_model  TEXT NOT NULL,
+    system_prompt TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS rag_pipelines_user_idx ON rag_pipelines (user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS rag_pipelines_index_idx ON rag_pipelines (index_id);
+
+-- RAG Playground: one run of an uploaded CSV of questions through a pipeline (POST /rag/runs): its answers, and the
+-- results of its retrieval evaluation (RAGAS precision@K / recall@K) and answer judgement (DeepEval LLM judge), saved
+-- by the backend when each finishes. pipeline is a snapshot of what the run used (name, answer model, system prompt,
+-- index settings), since those can change afterwards. Deleting the pipeline deletes its runs.
+CREATE TABLE IF NOT EXISTS rag_eval_runs (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    pipeline_id      UUID NOT NULL REFERENCES rag_pipelines(id) ON DELETE CASCADE,
+    pipeline         JSONB NOT NULL,
+    csv_filename     TEXT NOT NULL,
+    question_count   INTEGER NOT NULL CHECK (question_count > 0),
+    answers          JSONB NOT NULL,   -- per question: number, question, expected answer, reference sources, answer, sources, timings, error
+    evaluation_id    UUID,             -- the running jobs' ids (they run in the server's memory)
+    judgement_id     UUID,
+    retrieval_status TEXT CHECK (retrieval_status IN ('running', 'done', 'failed', 'stopped')),  -- NULL: not measured
+    judge_status     TEXT CHECK (judge_status IN ('running', 'done', 'failed', 'stopped')),      -- NULL: not judged
+    retrieval        JSONB,            -- the finished evaluation, every question included, and the index's documents
+    judgement        JSONB,            -- the finished judgement, every question, run and reason included
+    k                INTEGER,          -- headline numbers, for lists and trends without reading the JSON
+    precision_at_k   REAL,
+    recall_at_k      REAL,
+    judge_score      REAL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at      TIMESTAMPTZ       -- when the last of its evaluations finished
+);
+
+CREATE INDEX IF NOT EXISTS rag_eval_runs_pipeline_idx ON rag_eval_runs (pipeline_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS rag_eval_runs_user_idx ON rag_eval_runs (user_id, created_at DESC);

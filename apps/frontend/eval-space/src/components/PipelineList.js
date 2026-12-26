@@ -1,12 +1,16 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 
 import { CHUNKING, DATA_TYPES, EMBEDDING_MODELS, RETRIEVERS } from "@/components/CreateIndexDialog";
 import { sharingIndex } from "@/lib/ragPipelines";
+import { evalsHref } from "@/lib/ragRuns";
 
 // RAG Playground: the signed-in user's saved pipelines, newest first. Each one can be edited (back into the steps),
-// duplicated, played (the chat screen), run on a CSV of questions (the Run questions screen) or deleted (after a confirm inside its card). "New pipeline" starts the steps from scratch.
+// duplicated, played (the chat screen), run on a CSV of questions (the Run questions screen), opened in its eval
+// dashboards (the runs of its CSVs) or deleted (after a confirm inside its card). "New pipeline" starts the steps from
+// scratch; "Eval dashboards" lists every pipeline's runs.
 const labelOf = (options, key) => options.find((o) => o.key === key)?.label ?? key;
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
@@ -44,12 +48,20 @@ export default function PipelineList({ pipelines, highlight, notice, onNew, onEd
             {plural(pipelines.length, "pipeline")}. Play one to chat with your documents, or build another.
           </p>
         </div>
-        <button type="button" className="btn btn--primary rag__continue plist__new" onClick={onNew}>
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-          </svg>
-          New pipeline
-        </button>
+        <div className="plist__head-actions">
+          <Link className="btn btn--secondary plist__evals" href={evalsHref()}>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2.5 13.5h11M4 11V7.5M7 11V4.5M10 11V8.5M13 11V6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+            Eval dashboards
+          </Link>
+          <button type="button" className="btn btn--primary rag__continue plist__new" onClick={onNew}>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+            </svg>
+            New pipeline
+          </button>
+        </div>
       </header>
 
       {notice && (
@@ -134,6 +146,12 @@ export default function PipelineList({ pipelines, highlight, notice, onNew, onEd
                     </svg>
                     Run questions
                   </button>
+                  <Link className="ragchat__tool pcard__evals" href={evalsHref(p.id)} aria-label={`Eval dashboard of ${p.name}`}>
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M2.5 13.5h11M4 11V7.5M7 11V4.5M10 11V8.5M13 11V6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                    </svg>
+                    Eval dashboard
+                  </Link>
                   <button type="button" className="ragchat__tool pcard__delete" onClick={() => setConfirming(p.id)} disabled={busy} aria-label={`Delete ${p.name}`}>
                     <svg viewBox="0 0 16 16" aria-hidden="true">
                       <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M6.8 7v3.8M9.2 7v3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />

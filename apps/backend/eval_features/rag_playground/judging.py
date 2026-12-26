@@ -30,6 +30,7 @@ import statistics
 import tempfile
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -39,7 +40,7 @@ from google.genai import types
 from eval_features.compare_models.llm import LLMNotConfigured, get_gemini_client
 from eval_features.compare_models.services import LLMBusy, LLMRequestError, _gemini_errors
 
-from .evaluation import EvaluationStore
+from .evaluation import EvaluationStore, finish
 
 # before deepeval loads: no usage events to its makers, and it mustn't copy this folder's .env (our secrets) into
 # the process environment, which it does by default
@@ -189,6 +190,7 @@ class Row:
     contexts: list[str]
     expected: str | None
     scores: dict[str, dict] = field(default_factory=dict)  # metric: its result (see metric_result)
+    number: int | None = None  # its place in the user's CSV, if given: the dashboard joins on it
 
 
 @dataclass
@@ -209,6 +211,7 @@ class Judgement:
     finished: float | None = None
     done_runs: int = 0
     task: asyncio.Task | None = field(default=None, repr=False)
+    on_finish: Callable[["Judgement"], Awaitable[None]] | None = field(default=None, repr=False)  # e.g. saves it to its run
 
     @property
     def running(self) -> bool:
@@ -266,6 +269,7 @@ async def run(j: Judgement) -> None:
         j.status, j.error = "failed", "The judgement stopped unexpectedly. Try again."
     finally:
         j.finished_at, j.finished = datetime.now(timezone.utc), time.monotonic()
+        await finish(j, log)
 
 
 async def judge_metric(j: Judgement, row: Row, row_index: int, name: str, gate: asyncio.Semaphore) -> None:
@@ -375,6 +379,15 @@ def summary(j: Judgement) -> dict:
     return {"overall": round(statistics.fmean(means), 4) if means else None, "threshold": THRESHOLD, "metrics": metrics}
 
 
+def stored_dict(j: Judgement) -> dict:
+    """What's saved with the run (rag_eval_runs.judgement) and what the dashboard reads: as_dict with every row, each
+    with its answer and expected answer, and the run counts the dashboard's progress needs."""
+    out = as_dict(j)
+    out["threshold"] = THRESHOLD
+    out["rows"] = [{"number": r.number, "question": r.question, "answer": r.answer, "expected": r.expected, "scores": r.scores} for r in j.rows]
+    return out
+
+
 def as_dict(j: Judgement, with_rows: bool = True) -> dict:
     out = {
         "id": j.id,
@@ -391,5 +404,5 @@ def as_dict(j: Judgement, with_rows: bool = True) -> dict:
         "finished_at": j.finished_at,
     }
     if with_rows:
-        out["rows"] = [{"question": r.question, "scores": r.scores} for r in j.rows]
+        out["rows"] = [{"number": r.number, "question": r.question, "scores": r.scores} for r in j.rows]
     return out
