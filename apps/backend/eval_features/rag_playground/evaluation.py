@@ -25,6 +25,7 @@ import math
 import os
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -113,6 +114,7 @@ class Row:
     retrieval_ms: int | None = None
     error: str | None = None
     scores: dict[int, dict[str, float | None]] | None = None  # k: {"precision": .., "recall": ..}
+    number: int | None = None  # its place in the user's CSV, if given: the dashboard joins on it
 
     @property
     def finished(self) -> bool:
@@ -134,6 +136,7 @@ class Evaluation:
     finished_at: datetime | None = None
     finished: float | None = None  # monotonic, for KEEP_MINUTES
     task: asyncio.Task | None = field(default=None, repr=False)
+    on_finish: Callable[["Evaluation"], Awaitable[None]] | None = field(default=None, repr=False)  # e.g. saves it to its run
 
     @property
     def running(self) -> bool:
@@ -226,6 +229,17 @@ async def run(ev: Evaluation) -> None:
         ev.status, ev.error = "failed", "The evaluation stopped unexpectedly. Try again."
     finally:
         ev.finished_at, ev.finished = datetime.now(timezone.utc), time.monotonic()
+        await finish(ev, log)
+
+
+async def finish(job, logger: logging.Logger) -> None:
+    """Calls the job's on_finish (done, failed or stopped), best effort: a failure is logged, the result stays here."""
+    if job.on_finish is None:
+        return
+    try:
+        await job.on_finish(job)
+    except Exception:
+        logger.exception("Couldn't save %s's result", job.id)
 
 
 def ragas_metrics() -> dict:
@@ -329,6 +343,12 @@ def summary(ev: Evaluation) -> dict:
     }
 
 
+def stored_dict(ev: Evaluation) -> dict:
+    """What's saved with the run (rag_eval_runs.retrieval) and what the dashboard reads: as_dict with every row, and
+    the index's documents (for the per-document counts)."""
+    return {**as_dict(ev), "documents": sorted({_norm(c["source"]) for c in ev.index.chunks})}
+
+
 def as_dict(ev: Evaluation, with_rows: bool = True) -> dict:
     out = {
         "id": ev.id,
@@ -345,6 +365,7 @@ def as_dict(ev: Evaluation, with_rows: bool = True) -> dict:
     if with_rows:
         out["rows"] = [
             {
+                "number": r.number,
                 "question": r.question,
                 "references": [p.id for p in r.references],
                 "retrieved": [

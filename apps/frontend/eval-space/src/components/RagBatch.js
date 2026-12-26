@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { CHUNKING, EMBEDDING_MODELS, RETRIEVERS } from "@/components/CreateIndexDialog";
@@ -16,8 +17,10 @@ import {
   readQuestions,
   resultsCsv,
   runQuestion,
+  saveRun,
   SOURCES_COLUMN,
 } from "@/lib/ragBatch";
+import { dashboardHref } from "@/lib/ragRuns";
 
 // RAG Playground, "Run questions": upload a CSV of questions and run them one by one through a saved pipeline (its
 // index and synthesizer), then read or download the answers. Three stages on one screen:
@@ -30,6 +33,8 @@ import {
 // and on each question. Then, unless switched off on the ready stage, the answers are judged by an LLM with DeepEval
 // (backend /rag/judgements): relevancy, faithfulness, correctness and more, each score the mean of several judge runs.
 // Questions run in order, each in its own session (no shared history). Leaving is only offered when nothing is running.
+// Once the answers are in, the run is saved (/rag/runs) and both evaluations save their results into it on the server;
+// when everything has finished, a dialog offers the results CSV and the run's evals dashboard.
 
 const PREVIEW_ROWS = 5;
 const labelOf = (options, key) => options.find((o) => o.key === key)?.label ?? key;
@@ -63,6 +68,9 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
   const [judgeRuns, setJudgeRuns] = useState(DEFAULT_RUNS);
   const [judgeOptions, setJudgeOptions] = useState(null);
   const [judgement, setJudgement] = useState(null);
+  const [runId, setRunId] = useState(null); // the saved run (its evals dashboard), once the answers are saved
+  const [runError, setRunError] = useState(""); // why it couldn't be saved
+  const [showDone, setShowDone] = useState(false); // the "Run complete" dialog is open
   const stopRef = useRef(false);
   const goneRef = useRef(false); // the screen was left
   const inputRef = useRef(null);
@@ -110,6 +118,8 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
     setResults([]);
     setEvaluation(null);
     setJudgement(null);
+    setRunId(null);
+    setRunError("");
     setPhase("ready");
   };
 
@@ -122,47 +132,66 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
     setStopping(false);
     setEvaluation(null);
     setJudgement(null);
+    setRunId(null);
+    setRunError("");
+    setShowDone(false);
+    const outcome = rows.map(() => ({ status: "waiting" })); // each row's result, kept here to save the run (state lags)
     setResults(rows.map(() => ({ status: "waiting" })));
     setPhase("running");
     const answers = []; // the replies, by row
+    const note = (i, changes) => {
+      outcome[i] = { ...outcome[i], ...changes };
+      update(i, changes);
+    };
     let k = 0; // the most sources any answer came with: how many passages the pipeline gives its answer model
     for (let i = 0; i < rows.length; i++) {
       if (stopRef.current) {
         setResults((list) => list.map((r) => (r.status === "waiting" ? { status: "skipped" } : r)));
         break;
       }
-      update(i, { status: "running" });
+      note(i, { status: "running" });
       try {
         const reply = await runQuestion({ index, synth }, rows[i].question);
-        update(i, { status: "done", answer: reply.answer, model: reply.model, sources: reply.sources, timings: reply.timings });
+        note(i, { status: "done", answer: reply.answer, model: reply.model, sources: reply.sources, timings: reply.timings });
         answers[i] = reply;
         k = Math.max(k, reply.sources.length);
       } catch (err) {
         if (err.status === 401) return signInAgain();
-        update(i, { status: "error", error: err.message });
+        note(i, { status: "error", error: err.message });
       }
     }
     const stoppedEarly = stopRef.current;
+    if (goneRef.current) return;
+    let saved = null;
+    try {
+      saved = await saveRun(pipeline, file.name, rows, outcome);
+      setRunId(saved);
+    } catch (err) {
+      if (err.status === 401) return signInAgain();
+      setRunError(err.message); // the results are still here to read and download
+    }
     if (file.hasSources) {
       if (stoppedEarly) setEvaluation({ state: "skipped" });
-      else await evaluate(k || DEFAULT_K);
+      else await evaluate(k || DEFAULT_K, saved);
     }
     if (judgeOn && !goneRef.current) {
       if (stoppedEarly) setJudgement({ state: "skipped" });
-      else await judge(answers);
+      else await judge(answers, saved);
     }
     setPhase("done");
     setStopping(false);
+    if (!goneRef.current) setShowDone(true);
   };
 
   // RAGAS precision@K and recall@K of the retriever, on the questions that have reference_sources
-  const evaluate = async (k) => {
+  const evaluate = async (k, run = runId) => {
     const rows = file.rows.filter((r) => r.sources.length);
     const ks = cutoffs(k);
     setPhase("evaluating");
     setEvaluation({ state: "running", done: 0, total: rows.length });
     try {
       const ev = await evaluateRetrieval(index, rows, ks, {
+        runId: run,
         onProgress: ({ done, total }) => setEvaluation({ state: "running", done, total }),
         stopped: () => goneRef.current,
       });
@@ -185,7 +214,7 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
   };
 
   // the LLM judge (DeepEval) on the answered questions, in the file's order; answers: replies { answer, sources } by row
-  const judge = async (answers) => {
+  const judge = async (answers, run = runId) => {
     const answered = file.rows.map((row, i) => ({ row, reply: answers[i] })).filter(({ reply }) => reply?.answer?.trim());
     if (!answered.length) return setJudgement({ state: "error", message: "No question was answered, so there's nothing to judge." });
     const taken = judgeOptions?.metrics ? answered.slice(0, judgeLimit(judgeOptions, judgeRuns)) : answered;
@@ -195,10 +224,11 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
     setJudgement({ state: "running", done: 0, total: 0 });
     try {
       const j = await judgeAnswers(
-        taken.map(({ row, reply }) => ({ question: row.question, answer: reply.answer, contexts: reply.sources.map((s) => s.text), expected: row.expected })),
+        taken.map(({ row, reply }) => ({ number: row.number, question: row.question, answer: reply.answer, contexts: reply.sources.map((s) => s.text), expected: row.expected })),
         {
           runs: judgeRuns,
           label: name,
+          runId: run,
           onProgress: ({ done_runs, total_runs }) => setJudgement({ state: "running", done: done_runs, total: total_runs }),
           stopped: () => stopRef.current,
           gone: () => goneRef.current,
@@ -240,6 +270,9 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
     setResults([]);
     setEvaluation(null);
     setJudgement(null);
+    setRunId(null);
+    setRunError("");
+    setShowDone(false);
     setError("");
     setPhase("pick");
   };
@@ -422,6 +455,11 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
                     <>
                       <button type="button" className="btn btn--secondary batch__another" onClick={reset}>New file</button>
                       <button type="button" className="btn btn--secondary batch__again" onClick={run}>Run again</button>
+                      {runId && (
+                        <Link className="btn btn--secondary batch__dashboard" href={dashboardHref(runId)}>
+                          Eval dashboard
+                        </Link>
+                      )}
                       <button type="button" className="btn btn--primary rag__continue batch__download" onClick={saveResults}>
                         <svg viewBox="0 0 16 16" aria-hidden="true">
                           <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -440,6 +478,11 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
                 <div className="batch__bar" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={total} aria-valuenow={finished}>
                   <span style={{ width: `${total ? (finished / total) * 100 : 0}%` }}></span>
                 </div>
+              )}
+              {runError && (
+                <p className="batch__eval-note is-error" role="alert">
+                  This run couldn&apos;t be saved ({runError}), so it has no evals dashboard. Download the results to keep them.
+                </p>
               )}
               {evaluation && <RetrievalScores evaluation={evaluation} onRetry={evaluateAgain} busy={running} />}
               {judgement && <JudgeScores judgement={judgement} onRetry={judgeAgain} busy={running} />}
@@ -482,7 +525,64 @@ export default function RagBatch({ pipeline, onBack, onChat }) {
           </>
         )}
       </div>
+
+      {showDone && (
+        <RunComplete
+          answered={done.length}
+          total={total}
+          runId={runId}
+          onDownload={saveResults}
+          onClose={() => setShowDone(false)}
+        />
+      )}
     </section>
+  );
+}
+
+// When the run (and its evaluations) has finished: download the results CSV, or open the run's evals dashboard.
+function RunComplete({ answered, total, runId, onDownload, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal(); // no close() on cleanup: in development React remounts it, and the
+  }, []); // close event would shut it for good
+  return (
+    <dialog ref={ref} className="dialog rundone" aria-labelledby="rundone-title" onClose={onClose} onCancel={onClose}>
+      <span className="rundone__icon" aria-hidden="true">
+        <svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </span>
+      <h2 className="rundone__title" id="rundone-title">Run complete</h2>
+      <p className="rundone__text">
+        {answered} of {total} questions answered.{" "}
+        {runId ? "Its evaluations are saved: open the dashboard now or any time later." : "It couldn't be saved, so there's no dashboard for it."}
+      </p>
+      <div className="rundone__actions">
+        <button
+          type="button"
+          className="btn btn--secondary rundone__download"
+          onClick={() => {
+            onDownload();
+            onClose();
+          }}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Download results CSV
+        </button>
+        {runId && (
+          <Link className="btn btn--primary rag__continue rundone__dashboard" href={dashboardHref(runId)}>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2.5 13.5h11M4 11V7.5M7 11V4.5M10 11V8.5M13 11V6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+            View eval dashboard
+          </Link>
+        )}
+      </div>
+      <button type="button" className="rundone__close" onClick={onClose} aria-label="Close">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+      </button>
+    </dialog>
   );
 }
 

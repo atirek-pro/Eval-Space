@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { authRequest, getMe } from "@/lib/auth";
-import { defaultName, deletePipeline, duplicatePipeline, editPipelineIndex, listPipelines, savePipeline } from "@/lib/ragPipelines";
+import { defaultName, deletePipeline, duplicatePipeline, editPipelineIndex, listPipelines, pipelineFiles, savePipeline } from "@/lib/ragPipelines";
 
 import CreateIndexDialog, { CHUNKING, DATA_TYPES, EMBEDDING_MODELS, RETRIEVERS } from "@/components/CreateIndexDialog";
 import DataSourcePicker from "@/components/DataSourcePicker";
@@ -13,8 +13,9 @@ import RagBatch from "@/components/RagBatch";
 import RagChat from "@/components/RagChat";
 import SynthesizerSettings, { synthProblem } from "@/components/SynthesizerSettings";
 
-// RAG Playground's main screen. On arrival it looks up the user's saved pipelines (lib/ragPipelines.js): if there are
-// any it shows them (PipelineList: Edit, Duplicate, Play), otherwise it goes straight to building one.
+// RAG Playground's main screen. On arrival it loads the user's saved pipelines from the API (lib/ragPipelines.js): if
+// there are any it shows them (PipelineList: Edit, Duplicate, Play, Run questions, Eval dashboard), otherwise it goes
+// straight to building one.
 // Building is a guided flow: a step tracker, then the current step's panel.
 // Step 1 uploads the picked ZIP to the API (POST /rag/upload, stored in Neon Object Storage) before moving on.
 // Step 2 lists the files the API found inside the ZIP; Create index builds a FAISS index from them (POST /rag/index)
@@ -37,7 +38,6 @@ export default function RagPlayground() {
   const [synth, setSynth] = useState({ model: "", prompt: "" }); // step 3: the answer model and its system prompt
   const synthIssue = synthProblem(synth);
   const [view, setView] = useState("loading"); // "loading" | "list" | "build" | "chat" | "batch"
-  const [userId, setUserId] = useState(null);
   const [pipelines, setPipelines] = useState([]); // the user's saved pipelines, newest first
   const [editing, setEditing] = useState(null); // the saved pipeline being edited in the steps, or null for a new one
   const [active, setActive] = useState(null); // the pipeline being played in the chat
@@ -60,7 +60,6 @@ export default function RagPlayground() {
       .then(async (me) => {
         const list = await listPipelines(me.id);
         if (!live) return;
-        setUserId(me.id);
         setPipelines(list);
         setView(list.length ? "list" : "build");
       })
@@ -76,7 +75,7 @@ export default function RagPlayground() {
   }, []);
 
   const refresh = async (newId) => {
-    setPipelines(await listPipelines(userId));
+    setPipelines(await listPipelines());
     setHighlight(newId ?? null);
   };
 
@@ -91,23 +90,27 @@ export default function RagPlayground() {
     setNotice("");
     setIndexChange(null);
     setView("build");
+    if (pipeline) {
+      // what's in its ZIP (step 2 lists it): read from the stored ZIP, as the list doesn't carry it
+      pipelineFiles(pipeline.id)
+        .then((files) => setUploaded((u) => (u && u.key === pipeline.upload.key && !u.file ? { ...u, files } : u)))
+        .catch((err) => {
+          if (err.status === 401) return signInAgain();
+          setNotice(`Couldn't list the files in ${pipeline.upload.filename}: ${err.message}`);
+        });
+    }
   };
 
   const save = async () => {
     if (synthIssue || !index || saving) return;
     setSaving(true);
     try {
-      const { key, filename, size, files } = uploaded;
-      const saved = await savePipeline(userId, {
-        ...(editing ?? { name: defaultName(filename) }),
-        upload: { key, filename, size, files },
-        index,
-        synth,
-      });
+      const saved = await savePipeline({ ...(editing ?? { name: defaultName(uploaded.filename) }), index, synth });
       await refresh(saved.id);
       setEditing(null);
       showList();
     } catch (err) {
+      if (err.status === 401) return signInAgain();
       setNotice(`Couldn't save the pipeline: ${err.message}`);
     } finally {
       setSaving(false);
@@ -118,13 +121,13 @@ export default function RagPlayground() {
   const remove = async (pipeline) => {
     setNotice("");
     try {
-      await deletePipeline(userId, pipeline.id);
+      await deletePipeline(pipeline.id);
     } catch (err) {
       if (err.status === 401) return signInAgain();
       setNotice(`Couldn't delete "${pipeline.name}": ${err.message}`);
       return;
     }
-    const list = await listPipelines(userId);
+    const list = await listPipelines();
     setPipelines(list);
     setHighlight(null);
     if (!list.length) openBuilder();
@@ -133,7 +136,7 @@ export default function RagPlayground() {
   const duplicate = async (pipeline) => {
     setNotice("");
     try {
-      const copy = await duplicatePipeline(userId, pipeline.id);
+      const copy = await duplicatePipeline(pipeline.id);
       await refresh(copy.id);
     } catch (err) {
       if (err.status === 401) return signInAgain();
@@ -144,11 +147,11 @@ export default function RagPlayground() {
   // "Edit index" in step 2: the backend rebuilds it only if needed; the saved pipeline is updated right away (its index
   // has changed whether or not "Save changes" is pressed later)
   const editIndex = async (settings) => {
-    const { change, pipeline } = await editPipelineIndex(userId, editing.id, settings);
+    const { change, pipeline } = await editPipelineIndex(editing.id, settings);
     setEditing(pipeline);
     setIndex(pipeline.index);
     setIndexChange(change);
-    setPipelines(await listPipelines(userId));
+    setPipelines(await listPipelines());
     return pipeline.index;
   };
 
@@ -393,7 +396,7 @@ export default function RagPlayground() {
       {indexing && (
         <CreateIndexDialog
           uploadKey={uploaded?.key}
-          fileCount={uploaded?.files.length ?? 0}
+          fileCount={uploaded?.files?.length ?? uploaded?.fileCount ?? 0}
           current={editingIndex ? index : undefined}
           submit={editingIndex ? editIndex : undefined}
           onBuilt={(result) => {

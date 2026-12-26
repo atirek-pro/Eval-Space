@@ -1,111 +1,114 @@
 // RAG Playground: the user's saved pipelines (an uploaded ZIP, the index built from it, the answer model and the
-// system prompt). Frontend only for now: kept in this browser's localStorage, one list per signed-in user. The
-// functions are async and shaped like API calls, so moving them to the backend (rag_uploads / rag_indexes plus the
-// synthesizer settings) only changes this file.
+// system prompt), kept in the database by the API (/rag/pipelines, table rag_pipelines).
 //
-// A pipeline: { id, name, createdAt, updatedAt, upload: { key, filename, size, files }, index: (the /rag/index
-// response), synth: { model, prompt } }
+// A pipeline, as the screens use it: { id, name, createdAt, updatedAt, upload: { key, filename, size, fileCount,
+// files }, index: (the index's settings and counts), synth: { model, prompt } }. upload.files (what's in the ZIP) isn't
+// in the list: pipelineFiles() reads it from the stored ZIP when the steps need it.
+//
+// Pipelines used to be kept in this browser's localStorage. The first time the list is loaded, any left there are
+// moved to the database (POST /rag/pipelines/import) and removed from the browser.
 
 import { authRequest } from "@/lib/auth";
 
-const keyFor = (userId) => `evalspace.ragPipelines.${userId}`;
+const legacyKey = (userId) => `evalspace.ragPipelines.${userId}`;
+const enc = encodeURIComponent;
 
-function read(userId) {
+// the API's pipeline -> the shape the screens use
+const fromApi = (p) => ({
+  id: p.id,
+  name: p.name,
+  createdAt: p.created_at,
+  updatedAt: p.updated_at,
+  upload: { key: p.upload.key, filename: p.upload.filename, size: p.upload.size, fileCount: p.upload.file_count, files: null },
+  index: p.index,
+  synth: p.synth,
+});
+
+// pipelines left in this browser from before they were saved on the server: moved to the database once
+async function importLegacy(userId) {
+  let list;
   try {
-    const list = JSON.parse(localStorage.getItem(keyFor(userId)) || "[]");
-    return Array.isArray(list) ? list : [];
+    list = JSON.parse(localStorage.getItem(legacyKey(userId)) || "[]");
   } catch {
-    return []; // unreadable: start again rather than break the page
+    list = [];
   }
+  if (!Array.isArray(list) || !list.length) return localStorage.removeItem(legacyKey(userId));
+  const pipelines = list
+    .filter((p) => p?.index?.id && p.synth?.model && p.synth?.prompt?.trim())
+    .map((p) => ({
+      name: (p.name || "Untitled").trim().slice(0, 200) || "Untitled",
+      index_id: p.index.id,
+      answer_model: p.synth.model,
+      system_prompt: p.synth.prompt.slice(0, 4000),
+      created_at: p.createdAt,
+      pages: p.index.pages ?? undefined,
+      tables: p.index.tables ?? undefined,
+      images: p.index.images ?? undefined,
+    }));
+  const send = (batch) => authRequest("/rag/pipelines/import", { method: "POST", body: { pipelines: batch } });
+  for (let i = 0; i < pipelines.length; i += 200) {
+    const batch = pipelines.slice(i, i + 200);
+    try {
+      await send(batch);
+    } catch (err) {
+      if (err.status !== 422) throw err; // kept in the browser: tried again next time
+      for (const one of batch) await send([one]).catch(() => {}); // one bad entry (e.g. a retired model): the rest still move
+    }
+  }
+  localStorage.removeItem(legacyKey(userId));
 }
 
-function write(userId, list) {
-  localStorage.setItem(keyFor(userId), JSON.stringify(list));
-}
+const imports = new Map(); // userId -> the move in progress or done: once per page load, even when asked twice at once
 
-const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
-
-// newest first
+// most recently changed first
 export async function listPipelines(userId) {
-  return read(userId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (userId) {
+    if (!imports.has(userId)) imports.set(userId, importLegacy(userId).catch((err) => (imports.delete(userId), Promise.reject(err))));
+    try {
+      await imports.get(userId);
+    } catch (err) {
+      if (err.status === 401) throw err; // otherwise the list still loads; the move is tried again next time
+    }
+  }
+  return (await authRequest("/rag/pipelines")).map(fromApi);
 }
 
-// adds it (no id) or replaces the one with its id; returns what was saved. When an edit replaced the pipeline's index
-// with another one (e.g. built from a new ZIP), the old index is deleted if nothing else uses it.
-export async function savePipeline(userId, pipeline) {
-  const list = read(userId);
-  const now = new Date().toISOString();
+// what's in a pipeline's ZIP: [{ name, folder, type, size }]
+export const pipelineFiles = (id) => authRequest(`/rag/pipelines/${enc(id)}/files`);
+
+// creates it (no id) or saves its name, synthesizer and index; returns what was saved. When an edit moved it to
+// another index (e.g. built from a new ZIP), the API deletes the old one if nothing else uses it.
+export async function savePipeline(pipeline) {
+  const body = { name: pipeline.name, answer_model: pipeline.synth.model, system_prompt: pipeline.synth.prompt, index_id: pipeline.index.id };
   const saved = pipeline.id
-    ? { ...pipeline, updatedAt: now }
-    : { ...pipeline, id: newId(), createdAt: now, updatedAt: now };
-  const at = list.findIndex((p) => p.id === saved.id);
-  const previous = at === -1 ? null : list[at];
-  if (at === -1) list.push(saved);
-  else list[at] = saved;
-  write(userId, list);
-  if (previous?.index?.id && previous.index.id !== saved.index?.id && sharingIndex(list, previous) === 0) {
-    // best effort: the pipeline is saved either way, and a leftover index only takes space
-    await authRequest(`/rag/indexes/${encodeURIComponent(previous.index.id)}`, { method: "DELETE" }).catch(() => {});
-  }
-  return saved;
+    ? await authRequest(`/rag/pipelines/${enc(pipeline.id)}`, { method: "PUT", body })
+    : await authRequest("/rag/pipelines", { method: "POST", body });
+  return fromApi(saved);
 }
 
-// changes the settings of the pipeline's index (PUT /rag/indexes/{id}). The backend compares them with the stored
-// ones: nothing changed -> nothing done; only the retriever -> updated without re-embedding; anything else -> the
-// index is rebuilt in place (same id). An index still shared with another pipeline (duplicated before duplicates got
-// their own) is copied first, so the other pipeline keeps the old one. Saves the pipeline with the result and returns
-// { change: "none" | "retriever" | "rebuilt", pipeline }.
-export async function editPipelineIndex(userId, id, settings) {
-  const list = read(userId);
-  let pipeline = list.find((p) => p.id === id);
-  if (!pipeline) throw new Error("That pipeline no longer exists.");
-  if (sharingIndex(list, pipeline) > 0) {
-    const copy = await authRequest(`/rag/indexes/${encodeURIComponent(pipeline.index.id)}/duplicate`, { method: "POST" });
-    pipeline = await savePipeline(userId, { ...pipeline, index: { ...pipeline.index, ...copy } });
-  }
-  const { change, index } = await authRequest(`/rag/indexes/${encodeURIComponent(pipeline.index.id)}`, { method: "PUT", body: settings });
-  if (change === "none") return { change, pipeline };
-  // pages, tables and images are only known right after a build; otherwise keep the ones we have
-  const known = Object.fromEntries(Object.entries(index).filter(([, v]) => v !== null));
-  return { change, pipeline: await savePipeline(userId, { ...pipeline, index: { ...pipeline.index, ...known } }) };
+// changes the settings of the pipeline's index. The API compares them with the stored ones: nothing changed -> nothing
+// done; only the retriever -> updated without re-embedding; anything else -> rebuilt in place. An index shared with
+// another pipeline is copied first. -> { change: "none" | "retriever" | "rebuilt", pipeline }
+export async function editPipelineIndex(id, settings) {
+  const { change, pipeline } = await authRequest(`/rag/pipelines/${enc(id)}/index`, { method: "PUT", body: settings });
+  return { change, pipeline: fromApi(pipeline) };
 }
 
-// a copy under a new id and the next free copy name ("docs (copy)", "docs (copy 2)", …), with its own index: the API
-// copies the index's files into a new folder and adds a rag_indexes row with a new id (POST /rag/indexes/{id}/
-// duplicate). If that fails nothing is saved and the error is passed on.
-export async function duplicatePipeline(userId, id) {
-  const original = read(userId).find((p) => p.id === id);
-  if (!original) throw new Error("That pipeline no longer exists.");
-  const copy = await authRequest(`/rag/indexes/${encodeURIComponent(original.index.id)}/duplicate`, { method: "POST" });
-  const list = read(userId);
-  const base = original.name.replace(/ \(copy(?: \d+)?\)$/, "");
-  const taken = new Set(list.map((p) => p.name));
-  let name = `${base} (copy)`;
-  for (let n = 2; taken.has(name); n++) name = `${base} (copy ${n})`;
-  const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = original;
-  return savePipeline(userId, { ...rest, name, index: { ...original.index, ...copy } });
-}
+// a copy with its own index, named "docs (copy)", "docs (copy 2)", …
+export const duplicatePipeline = async (id) => fromApi(await authRequest(`/rag/pipelines/${enc(id)}/duplicate`, { method: "POST" }));
 
 // how many of the user's other pipelines use the same index (pipelines duplicated before duplicates got their own
 // index share one)
 export const sharingIndex = (pipelines, pipeline) =>
   pipelines.filter((p) => p.id !== pipeline.id && p.index?.id === pipeline.index?.id).length;
 
-// removes it from the list. When no other pipeline uses its index, the index goes too (DELETE /rag/indexes/{id}:
-// its files in storage and its database row, plus the ZIP when nothing else was built from it). If that fails, the
-// pipeline stays and the error is passed on, so it can be tried again.
-export async function deletePipeline(userId, id) {
-  const list = read(userId);
-  const pipeline = list.find((p) => p.id === id);
-  if (!pipeline) return;
-  if (pipeline.index?.id && sharingIndex(list, pipeline) === 0) {
-    try {
-      await authRequest(`/rag/indexes/${encodeURIComponent(pipeline.index.id)}`, { method: "DELETE" });
-    } catch (err) {
-      if (err.status !== 404) throw err; // 404: already gone, so just drop it from the list
-    }
+// deletes it and its eval runs; its index too when no other pipeline uses it
+export async function deletePipeline(id) {
+  try {
+    await authRequest(`/rag/pipelines/${enc(id)}`, { method: "DELETE" });
+  } catch (err) {
+    if (err.status !== 404) throw err; // already gone
   }
-  write(userId, read(userId).filter((p) => p.id !== id));
 }
 
 // a name to start from: the ZIP's name without .zip

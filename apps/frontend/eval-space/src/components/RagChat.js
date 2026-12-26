@@ -29,7 +29,7 @@ export default function RagChat({ name, upload, index, synth, onBack, onEdit, on
   const listRef = useRef(null);
   const inputRef = useRef(null);
   const nextId = useRef(0);
-  const files = upload?.files.length ?? 0;
+  const files = upload?.files?.length ?? upload?.fileCount ?? 0;
 
   // starts a session for this pipeline; its state shows once the server answers
   const open = useCallback(() => {

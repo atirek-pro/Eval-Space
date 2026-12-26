@@ -9,6 +9,9 @@
 //
 // Then, unless switched off, the answers are judged on the backend (/rag/judgements): DeepEval metrics (relevancy,
 // faithfulness, correctness against expected_answer, ...) scored by an LLM judge, each score the mean of several runs.
+//
+// Each run is saved (/rag/runs: the answers, then both evaluations save their results into it on the server), so its
+// evals dashboard can be opened then or later (lib/ragRuns.js).
 import { authRequest } from "@/lib/auth";
 import { fileProblem, parseCsv, REQUIRED_COLUMN } from "@/lib/csv";
 import { askSession, endSession, startSession } from "@/lib/ragChat";
@@ -46,7 +49,8 @@ function readPlaces(cell) {
   return { places };
 }
 
-// a chosen File -> { rows: [{ question, expected, sources }], hasExpected, hasSources } or { error }
+// a chosen File -> { rows: [{ number, question, expected, sources }], hasExpected, hasSources } or { error }; number:
+// the question's place in the file (1 = the first)
 export async function readQuestions(file) {
   const problem = fileProblem(file.name, file.size);
   if (problem) return { error: problem };
@@ -68,7 +72,7 @@ export async function readQuestions(file) {
     if (!question) continue;
     const places = s === -1 ? { places: [] } : readPlaces(r[s] ?? "");
     if (places.error) return { error: `Row ${n + 2}, ${header[s]}: ${places.error}` }; // n + 2: the header is row 1
-    found.push({ question, expected: e === -1 ? "" : (r[e] ?? "").trim(), sources: places.places });
+    found.push({ number: found.length + 1, question, expected: e === -1 ? "" : (r[e] ?? "").trim(), sources: places.places });
   }
   if (!found.length) return { error: `The "${REQUIRED_COLUMN}" column has no questions in it.` };
   if (found.length > MAX_QUESTIONS) return { error: `This file has ${found.length} questions. The limit is ${MAX_QUESTIONS} per run.` };
@@ -99,13 +103,14 @@ export async function runQuestion(pipeline, question) {
 // The cut-offs: 1, 3 and K, K being how many passages the pipeline gives its answer model (its sources per answer).
 export const cutoffs = (k) => [...new Set([1, 3, k].filter((n) => n >= 1 && n <= Math.max(k, 1)))].sort((a, b) => a - b);
 
-// Starts the evaluation of the rows that have ground truth and polls it until it ends. onProgress({ done, total }).
+// Starts the evaluation of the rows that have ground truth and polls it until it ends. onProgress({ done, total });
+// runId: the saved run, which gets the result when it ends.
 // -> the finished evaluation { status, summary: { at_k: { "5": { precision, recall } }, ... }, rows: [...] } (rows in
 // the order sent). Throws the API's errors (e.g. 422: a ground-truth file that isn't in the documents).
-export async function evaluateRetrieval(index, rows, ks, { onProgress, stopped } = {}) {
+export async function evaluateRetrieval(index, rows, ks, { runId, onProgress, stopped } = {}) {
   let ev = await authRequest("/rag/evaluations", {
     method: "POST",
-    body: { index_id: index.id, ks, rows: rows.map((r) => ({ question: r.question, references: r.sources })) },
+    body: { index_id: index.id, ks, run_id: runId ?? undefined, rows: rows.map((r) => ({ question: r.question, references: r.sources, number: r.number })) },
   });
   while (ev.status === "running") {
     if (stopped?.()) {
@@ -138,16 +143,19 @@ export const judgeLimit = (options, runs) =>
 
 const clip = (text) => text.trim().slice(0, 20000); // the API's longest text
 
-// Starts judging rows [{ question, answer, contexts: [passage text], expected }] and polls until it ends.
+// Starts judging rows [{ number, question, answer, contexts: [passage text], expected }] and polls until it ends.
+// runId: the saved run, which gets the result when it ends.
 // onProgress({ total_runs, done_runs }); stopped(): Stop was pressed, so it's stopped and what's done is kept;
 // gone(): the screen was left, so it's deleted and null returned. -> the judgement { status, summary, rows, ... }
-export async function judgeAnswers(rows, { runs, label, onProgress, stopped, gone } = {}) {
+export async function judgeAnswers(rows, { runs, label, runId, onProgress, stopped, gone } = {}) {
   const start = () => authRequest("/rag/judgements", {
     method: "POST",
     body: {
       runs,
       label: label?.slice(0, 200) || undefined,
+      run_id: runId ?? undefined,
       rows: rows.map((r) => ({
+        number: r.number,
         question: r.question,
         answer: clip(r.answer),
         contexts: r.contexts.map(clip).filter(Boolean).slice(0, 20),
@@ -183,6 +191,36 @@ export async function judgeAnswers(rows, { runs, label, onProgress, stopped, gon
   }
   onProgress?.(j.progress);
   return j;
+}
+
+// --- the saved run (/rag/runs) ---
+
+// Saves the run's answers (POST /rag/runs) -> its id. rows: the file's rows; results: what each got, by row. Passage
+// texts aren't sent: the dashboard shows where each came from, and the judge gets them directly.
+export async function saveRun(pipeline, csvFilename, rows, results) {
+  const { id } = await authRequest("/rag/runs", {
+    method: "POST",
+    body: {
+      pipeline_id: pipeline.id,
+      csv_filename: csvFilename.slice(0, 300),
+      rows: rows.map((row, i) => {
+        const r = results[i] ?? {};
+        const answered = r.status === "done";
+        return {
+          number: row.number,
+          question: row.question,
+          expected_answer: row.expected ? row.expected.slice(0, 20000) : null,
+          reference_sources: row.sources,
+          answer: answered ? (r.answer ?? "").slice(0, 50000) : null,
+          sources: answered ? (r.sources ?? []).map(({ n, source, page, kind, score }) => ({ n, source, page, kind, score })) : [],
+          model: answered ? r.model : null,
+          timings: answered ? r.timings : null,
+          error: answered ? null : (r.error ?? "Not run: the run was stopped first.").slice(0, 2000),
+        };
+      }),
+    },
+  });
+  return id;
 }
 
 const cell = (value) => {

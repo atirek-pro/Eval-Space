@@ -14,6 +14,13 @@ REQUIRED_TABLES = {
     "rag_indexes": {
         "id", "user_id", "upload_id", "index_key", "data_type", "chunking", "chunk_size", "chunk_overlap",
         "embedding_model", "dimensions", "retriever", "document_count", "chunk_count", "created_at",
+        "page_count", "table_count", "image_count",
+    },
+    "rag_pipelines": {"id", "user_id", "index_id", "name", "answer_model", "system_prompt", "created_at", "updated_at"},
+    "rag_eval_runs": {
+        "id", "user_id", "pipeline_id", "pipeline", "csv_filename", "question_count", "answers", "evaluation_id",
+        "judgement_id", "retrieval_status", "judge_status", "retrieval", "judgement", "k", "precision_at_k",
+        "recall_at_k", "judge_score", "created_at", "finished_at",
     },
 }
 # Columns that must accept NULL: Google and GitHub accounts have no password.
